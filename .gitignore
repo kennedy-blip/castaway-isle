@@ -1,0 +1,13 @@
+node_modules/
+.svelte-kit/
+.vercel/
+build/
+android/.gradle/
+android/**/build/
+android/local.properties
+*.keystore
+*.jks
+.DS_Store
+.env*
+__pycache__/
+*.py[cod]
