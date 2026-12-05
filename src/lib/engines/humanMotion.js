@@ -1,5 +1,26 @@
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
+export const HUMAN_TURN_RATE = 10;
+
+export function getHumanFacingYaw(directionX = 0, directionZ = 0, minimumMagnitude = 0.05) {
+  const x = Number.isFinite(Number(directionX)) ? Number(directionX) : 0;
+  const z = Number.isFinite(Number(directionZ)) ? Number(directionZ) : 0;
+  const threshold = Math.max(0, Number.isFinite(Number(minimumMagnitude)) ? Number(minimumMagnitude) : 0.05);
+  if (Math.hypot(x, z) <= threshold) return null;
+  // The character model faces local +Z, while world movement can point in any direction.
+  return Math.atan2(x, z);
+}
+
+export function turnHumanYaw(currentYaw, targetYaw, dt, turnRate = HUMAN_TURN_RATE) {
+  const current = Number.isFinite(Number(currentYaw)) ? Number(currentYaw) : 0;
+  const target = Number.isFinite(Number(targetYaw)) ? Number(targetYaw) : current;
+  const step = Math.max(0, Number(dt) || 0);
+  const rate = Math.max(0, Number(turnRate) || 0);
+  const difference = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  const next = current + difference * (1 - Math.exp(-rate * step));
+  return Math.atan2(Math.sin(next), Math.cos(next));
+}
+
 export const HUMAN_MOVE_SPEED = Object.freeze({
   walk: 1.35,
   sprint: 4.4,

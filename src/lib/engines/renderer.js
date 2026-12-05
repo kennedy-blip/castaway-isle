@@ -24,7 +24,7 @@ import { createInstancedResourceBatches, setInstancedResourceColor, setInstanced
 import { isDistanceLodActive } from './lod.js';
 import { createWebGLRenderer } from './webglBackend.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
-import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
+import { getHumanFacingYaw, HUMAN_TURN_RATE, playerMoveSpeed, selectHumanMotion, turnHumanYaw } from './humanMotion.js';
 import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
 import { createFeedbackSystem } from './feedbackSystem.js';
 import { firstPersonCameraPose, terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
@@ -1490,6 +1490,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     player.pitch = clamp(player.pitch - look.y, -0.58, 0.34);
     const moving = Math.hypot(controls.moveX, controls.moveY) > 0.05;
     const aboard = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    let facingDirectionX = player.vx;
+    let facingDirectionZ = player.vz;
     if (aboard) {
       if (Math.abs(controls.moveX) > 0.12) raftRuntime.rudder = controls.moveX;
       const beforeX = raftRuntime.x;
@@ -1503,6 +1505,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       raftTravelDistance += Math.hypot(raftRuntime.x - beforeX, raftRuntime.z - beforeZ);
       player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
       player.yaw = raftRuntime.yaw - Math.PI; player.vx = raftRuntime.vx; player.vz = raftRuntime.vz;
+      facingDirectionX = player.vx;
+      facingDirectionZ = player.vz;
       player.swimming = false; player.diving = false; player.grounded = false; player.coyoteTime = 0;
       player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
       if (raftVisual) { raftVisual.position.set(raftRuntime.x, raftRuntime.y, raftRuntime.z); raftVisual.rotation.set(raftRuntime.roll, raftRuntime.yaw, raftRuntime.pitch, 'YXZ'); }
@@ -1526,6 +1530,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       let moveZ = forwardZ * controls.moveY + rightZ * controls.moveX;
       const length = Math.hypot(moveX, moveZ);
       if (length > 1) { moveX /= length; moveZ /= length; }
+      if (moving) {
+        facingDirectionX = moveX;
+        facingDirectionZ = moveZ;
+      }
       const ground = terrainHeight(player.x, player.z);
       const surface = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
       const swimming = player.swimming ? ground < surface.height + 0.26 : ground < surface.height - 0.08;
@@ -1535,6 +1543,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const motionBlend = motionEaseFactor(dt, response);
       player.vx = lerp(player.vx, moveX * speed, motionBlend);
       player.vz = lerp(player.vz, moveZ * speed, motionBlend);
+      if (!moving) {
+        facingDirectionX = player.vx;
+        facingDirectionZ = player.vz;
+      }
       player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
       player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
       const height = terrainHeight(player.x, player.z);
@@ -1571,14 +1583,15 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       }
     }
     updateSettlers(dt);
+    const facingYaw = getHumanFacingYaw(facingDirectionX, facingDirectionZ, moving && !aboard ? 0.05 : 0.12);
+    if (facingYaw !== null) visualYaw = turnHumanYaw(visualYaw, facingYaw, dt, HUMAN_TURN_RATE);
     player.stepPhase += moving ? dt * (controls.sprint ? 12 : 7) : dt * 1.4;
     actor.position.set(player.x, player.y + (moving && player.grounded ? Math.sin(player.stepPhase) * 0.05 : 0), player.z);
-    actor.rotation.y = player.yaw;
+    actor.rotation.y = visualYaw;
     actor.visible = !player.firstPerson && !characterReady;
     if (characterReady && characterAnimator) {
       animatedActor.position.set(player.x, player.y, player.z);
       animatedActor.visible = !player.firstPerson;
-      visualYaw = smoothAngle(visualYaw, Math.PI - player.yaw, 1 - Math.exp(-dt * 12));
       animatedActor.rotation.y = visualYaw;
       if (activeGesture && player.elapsed >= activeGesture.until) activeGesture = null;
       const motionSpeed = aboard ? 0 : Math.hypot(player.vx, player.vz);

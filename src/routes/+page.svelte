@@ -37,6 +37,7 @@
   let cinematicTimer;
   let hasMoved = false;
   let stickPointer = null;
+  let sprintPointer = null;
   let stickPosition = { x: 0, y: 0 };
   let lookPointer = null;
   let lastLook = { x: 0, y: 0 };
@@ -95,6 +96,17 @@
     stickPointer = null;
     stickPosition = { x: 0, y: 0 };
     $gameController?.setTouchStick?.(0, 0);
+  }
+  function startSprint(event) {
+    event.preventDefault();
+    sprintPointer = event.pointerId;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    $gameController?.setAction?.('sprint', true);
+  }
+  function endSprint(event) {
+    if (event.pointerId !== sprintPointer) return;
+    sprintPointer = null;
+    $gameController?.setAction?.('sprint', false);
   }
   function startLook(event) {
     if (event.pointerType !== 'touch') return;
@@ -292,7 +304,7 @@
         <div class="compass-strip"><CompassStrip heading={$gameState.player.heading} discovered={$gameState.discovered} /></div>
         <div class="top-right-hud"><button class="audio-chip" aria-label={audioEnabled ? 'Mute game audio' : 'Enable game audio'} title={audioEnabled ? 'Mute ambient and action audio' : 'Enable ambient and action sounds'} on:click={toggleAudio}><span>{audioEnabled?'♫':'♪'}</span><small>{translate($settings.locale, audioEnabled ? 'audio.on' : 'audio.off')}</small></button><button class="quick-journal" on:click={() => openJournal('map')} title="Open journal (Tab)">▤</button></div>
 
-        <div class:visible={hasMoved} class="control-hints"><span><b>{movementLabel}</b> move</span><span><b>{sprintKeyLabel}</b> sprint</span><span><b>{interactKeyLabel}</b> interact</span><span><b>{cameraKeyLabel}</b> camera</span></div>
+        <div class:visible={hasMoved} class="control-hints"><span><b>{movementLabel}</b> move</span><span><b>{isTouch ? 'HOLD RUN' : sprintKeyLabel}</b> sprint</span><span><b>{interactKeyLabel}</b> interact</span><span><b>{cameraKeyLabel}</b> camera</span></div>
         <FirstSteps {cinematic} on:openProgress={() => openJournal('progress')} />
         <CaptionOverlay />
         <Hotbar />
@@ -302,6 +314,7 @@
 
         {#if isTouch}
           <div class="touch-joystick" on:pointerdown={startStick} on:pointermove={setStick} on:pointerup={endStick} on:pointercancel={endStick} on:pointerleave={endStick} role="application" aria-label="Virtual movement joystick"><div class="joystick-ring"><span class="joystick-thumb" style={`--stick-x:${stickPosition.x*27}px;--stick-y:${-stickPosition.y*27}px`}></span></div><small>MOVE</small></div>
+          <button type="button" class:active={$inputState.sprint} class="touch-sprint" aria-label="Hold to sprint" aria-pressed={$inputState.sprint} on:pointerdown={startSprint} on:pointerup={endSprint} on:pointercancel={endSprint} on:lostpointercapture={endSprint}><span aria-hidden="true">⚡</span><small>RUN</small></button>
           <div class="touch-look" role="application" on:pointerdown={startLook} on:pointermove={moveLook} on:pointerup={endLook} on:pointercancel={endLook} aria-label="Drag to look"></div>
           <div class="touch-legend">DRAG TO LOOK · PINCH TO ZOOM</div>
         {/if}
@@ -366,4 +379,7 @@
   @media(max-width:740px){.top-left-hud{left:11px;top:65px;gap:5px;align-items:flex-start;flex-direction:column}.day-clock{padding-left:5px;gap:5px}.compass-strip{top:65px}.top-right-hud{right:10px;top:65px}.audio-chip{width:31px;justify-content:center;padding:0}.audio-chip small{display:none}.quick-journal{width:28px;height:28px}.control-hints{top:112px;gap:4px}.control-hints span{font-size:6px}.camera-toggle{right:17px;bottom:151px}.touch-joystick{display:block;position:absolute;left:15px;bottom:87px;width:112px;height:112px;z-index:16;touch-action:none;pointer-events:auto}.joystick-ring{position:absolute;inset:7px;border-radius:50%;background:rgba(4,20,22,.28);border:1px solid rgba(226,255,237,.2);backdrop-filter:blur(5px);box-shadow:inset 0 0 25px rgba(185,238,212,.06)}.joystick-thumb{position:absolute;left:50%;top:50%;width:39px;height:39px;transform:translate(calc(-50% + var(--stick-x)),calc(-50% + var(--stick-y)));border-radius:50%;background:radial-gradient(circle at 30% 25%,rgba(196,255,225,.72),rgba(61,149,125,.67));border:1px solid rgba(217,255,238,.35);box-shadow:0 4px 16px rgba(0,0,0,.24);transition:transform .05s}.touch-joystick small{position:absolute;left:50%;bottom:-3px;transform:translateX(-50%);font-family:'DM Mono',monospace;font-size:6px;letter-spacing:.2em;color:rgba(240,247,236,.5)}.touch-look{display:block;position:absolute;left:46%;right:0;top:94px;bottom:165px;z-index:6;pointer-events:auto;touch-action:none}.touch-legend{display:block;position:absolute;right:21px;bottom:153px;color:rgba(243,246,230,.35);font-family:'DM Mono',monospace;font-size:5px;letter-spacing:.13em;pointer-events:none}.game-toast{bottom:154px}.shipwreck-intro .skip-caption{bottom:20px}}
   :global(.phone-frame) .top-left-hud{top:62px;left:8px}:global(.phone-frame) .touch-joystick{bottom:70px}:global(.phone-frame) .camera-toggle{bottom:131px}:global(.phone-frame) .game-toast{bottom:135px}:global(.phone-frame) .world-stage{border-radius:32px}:global(.phone-frame) .shipwreck-intro{border-radius:32px;overflow:hidden}:global(.phone-frame) .top-right-hud{top:61px;right:8px}
   @media(max-width:500px){.day-clock small,.day-clock i{display:none}.control-hints span:nth-child(4){display:none}.control-hints{left:50%;top:110px}:global(.phone-frame) .intro-copy strong{font-size:44px}.ending-dialog{margin:15px}}
+  .touch-sprint{display:none}
+  @media(max-width:740px){.touch-sprint{display:grid;position:absolute;right:80px;bottom:84px;z-index:17;place-items:center;align-content:center;gap:1px;width:56px;height:56px;padding:0;border:1px solid rgba(255,255,255,.22);border-radius:19px;background:rgba(7,22,24,.88);backdrop-filter:blur(12px);color:#d7efe0;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}.touch-sprint span{font-size:16px;line-height:1}.touch-sprint small{font-family:'DM Mono',monospace;font-size:6px;letter-spacing:.12em}.touch-sprint.active{transform:scale(.96);border-color:rgba(157,246,212,.64);background:rgba(65,143,110,.72);color:#e7fff1;box-shadow:0 0 18px rgba(118,224,191,.22)}}
+  :global(.phone-frame) .touch-sprint{bottom:70px}
 </style>
