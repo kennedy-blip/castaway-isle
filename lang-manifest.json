@@ -1,0 +1,33 @@
+{
+  "generatedAt": "2026-12-05T00:10:59.858Z",
+  "method": "Counted source lines by extension; generated on the build machine.",
+  "files": {
+    "svelte": 22,
+    "javascript": 89,
+    "python": 6,
+    "kotlin": 0,
+    "glsl": 2,
+    "css": 3
+  },
+  "lines": {
+    "svelte": 1521,
+    "javascript": 8480,
+    "python": 520,
+    "kotlin": 0,
+    "glsl": 151,
+    "css": 22
+  },
+  "percentages": {
+    "svelte": 14.22,
+    "javascript": 79.3,
+    "python": 4.86,
+    "kotlin": 0,
+    "glsl": 1.41,
+    "css": 0.21
+  },
+  "totalLines": 10694,
+  "typescript": {
+    "files": 0,
+    "percent": 0
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "appId": "com.castawayisle.app",
+  "appName": "Castaway Isle",
+  "webDir": "build",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}

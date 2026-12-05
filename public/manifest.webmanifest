@@ -1,0 +1,11 @@
+{
+  "name": "Castaway Isle",
+  "short_name": "Castaway",
+  "description": "A living island survival adventure",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#071719",
+  "theme_color": "#071719",
+  "orientation": "landscape",
+  "icons": []
+}

@@ -1,0 +1,1476 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { get } from 'svelte/store';
+import { createTerrain } from './terrain.js';
+import { islandHeightAt, islandBiomeAt } from './noise.js';
+import { createFixedLoop } from './gameLoop.js';
+import { createInputRouter } from './inputRouter.js';
+import { gameState, setGameController } from '../stores/game.js';
+import { settings } from '../stores/settings.js';
+import { theme as activeTheme } from '../stores/theme.js';
+import { sampleOceanSurface, waveUniformData } from './oceanSurface.js';
+import { skyLighting } from './sky.js';
+import { tideHeight } from './tides.js';
+import { updateWeather, weatherForcing } from './weather.js';
+import { advanceVitals } from './vitals.js';
+import { updateBodyTemperature } from './thermoModel.js';
+import { igniteFire, addFireFuel, updateFire } from './fire.js';
+import { placeBuild, validateBuildSite } from './buildSystem.js';
+import { craftRecipe } from './crafting.js';
+import { LANDMARKS } from './landmarks.js';
+import { createPostProcessor, createQualityGovernor, renderScaleForQuality } from './postfx.js';
+import { createRaftState, stepRaft } from './raftPhysics.js';
+import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
+import { createHumanAnimator } from './humanAnimation.js';
+import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
+import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
+import { attemptRescueDetection, canSeeSOSLetters, mirrorAlignment } from './signalSystem.js';
+import { morseDuration, morseSequence } from './morse.js';
+import { daylightAt, solarPosition } from './timeOfDay.js';
+import { simulateEcology } from './ecologyMirror.js';
+import oceanShader from '../../shaders/ocean_island.glsl?raw';
+
+const SEED = 41041;
+const WORLD_HALF = 410;
+const TAU = Math.PI * 2;
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+function seededRandom(seed) {
+  let value = seed >>> 0;
+  return () => {
+    value += 0x6d2b79f5;
+    let next = value;
+    next = Math.imul(next ^ (next >>> 15), next | 1);
+    next ^= next + Math.imul(next ^ (next >>> 7), next | 61);
+    return ((next ^ (next >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeSky(scene) {
+  const geometry = new THREE.SphereGeometry(1000, 36, 24);
+  const colors = [];
+  const position = geometry.attributes.position;
+  const upper = new THREE.Color('#3d7785');
+  const middle = new THREE.Color('#8fbabb');
+  const horizon = new THREE.Color('#e9b394');
+  for (let i = 0; i < position.count; i += 1) {
+    const height = clamp(position.getY(i) / 1000, -1, 1);
+    const color = height > 0.02
+      ? middle.clone().lerp(upper, clamp((height - 0.02) / 0.9, 0, 1))
+      : horizon.clone().lerp(middle, clamp((height + 1) / 1.02, 0, 1));
+    colors.push(color.r, color.g, color.b);
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  const sky = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false, fog: false }));
+  sky.name = 'procedural island sky';
+  scene.add(sky);
+  scene.background = new THREE.Color('#9dc6c5');
+  scene.fog = new THREE.FogExp2('#aac8c5', 0.00145);
+  const hemisphere = new THREE.HemisphereLight(0xd7f0e7, 0x3a493b, 1.5);
+  scene.add(hemisphere);
+  const sun = new THREE.DirectionalLight(0xffd4a7, 2.55);
+  sun.position.set(-110, 130, 150);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1536, 1536);
+  sun.shadow.camera.left = -180;
+  sun.shadow.camera.right = 180;
+  sun.shadow.camera.top = 180;
+  sun.shadow.camera.bottom = -180;
+  sun.shadow.camera.near = 1;
+  sun.shadow.camera.far = 480;
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.025;
+  scene.add(sun);
+  scene.add(sun.target);
+  const disc = new THREE.Mesh(new THREE.SphereGeometry(8, 20, 14), new THREE.MeshBasicMaterial({ color: '#fff0c8', fog: false }));
+  scene.add(disc);
+  return { sky, sun, hemisphere, disc };
+}
+
+function createOcean(scene) {
+  const geometry = new THREE.PlaneGeometry(2600, 2600, 300, 300);
+  geometry.rotateX(-Math.PI / 2);
+  const [vertexSource, fragmentSource = ''] = oceanShader.split('##FRAGMENT');
+  const vertexShader = vertexSource.replace('##VERTEX', '').trim();
+  const fragmentShader = fragmentSource.trim();
+  const waves = waveUniformData();
+  const material = new THREE.RawShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader,
+    fragmentShader,
+    uniforms: {
+      uTime: { value: 0 },
+      uWaveScale: { value: 1 },
+      uSeaLevel: { value: 0 },
+      uWaveBase: { value: waves.map((wave) => new THREE.Vector4(...wave.base)) },
+      uWavePhase: { value: new Float32Array(waves.map((wave) => wave.phase)) },
+      uCameraPosition: { value: new THREE.Vector3() },
+      uSunDirection: { value: new THREE.Vector3(0.3, 0.8, -0.4) },
+      uWaterColor: { value: new THREE.Color('#0c5265') },
+      uShallowColor: { value: new THREE.Color('#43a998') },
+      uDaylight: { value: 0.72 }
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false
+  });
+  const water = new THREE.Mesh(geometry, material);
+  water.name = 'six-wave Gerstner ocean';
+  water.renderOrder = 1;
+  scene.add(water);
+  return water;
+}
+
+function createPalmTrunkGeometry() {
+  const height = 8.6;
+  const rings = 12;
+  const sides = 8;
+  const positions = [];
+  const indices = [];
+  for (let ring = 0; ring <= rings; ring += 1) {
+    const t = ring / rings;
+    const radius = 0.57 - t * 0.36;
+    const bendX = Math.sin(t * Math.PI) * 0.16;
+    const bendZ = Math.sin(t * Math.PI * 2) * 0.06;
+    for (let side = 0; side < sides; side += 1) {
+      const angle = side / sides * TAU;
+      positions.push(bendX + Math.cos(angle) * radius, height * t, bendZ + Math.sin(angle) * radius);
+    }
+  }
+  for (let ring = 0; ring < rings; ring += 1) {
+    for (let side = 0; side < sides; side += 1) {
+      const a = ring * sides + side;
+      const b = ring * sides + (side + 1) % sides;
+      const c = (ring + 1) * sides + side;
+      const d = (ring + 1) * sides + (side + 1) % sides;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function createPalmFrondGeometry() {
+  const positions = [];
+  const indices = [];
+  const colors = [];
+  const addTriangle = (a, b, c, shade) => {
+    const start = positions.length / 3;
+    positions.push(...a, ...b, ...c);
+    for (let vertex = 0; vertex < 3; vertex += 1) colors.push(0.78 + shade * 0.18, 0.92 + shade * 0.08, 0.72 + shade * 0.2);
+    indices.push(start, start + 1, start + 2);
+  };
+  const length = 5.65;
+  for (let segment = 0; segment < 22; segment += 1) {
+    const t = segment / 22;
+    const next = (segment + 1) / 22;
+    const y0 = -0.82 * t;
+    const y1 = -0.82 * next;
+    const z0 = -length * t;
+    const z1 = -length * next;
+    addTriangle([-0.028, y0, z0], [0.028, y0, z0], [-0.028, y1, z1], 0.45);
+    addTriangle([0.028, y0, z0], [0.028, y1, z1], [-0.028, y1, z1], 0.45);
+    for (const side of [-1, 1]) {
+      const width0 = 0.06 + Math.sin(Math.PI * t) * 0.48;
+      const width1 = 0.06 + Math.sin(Math.PI * next) * 0.48;
+      const tipZ = -0.56 * (1 - t);
+      const base = [side * 0.025, y0, z0];
+      const mid = [side * width0 * 0.42, y0 - 0.1, z0 + tipZ * 0.36];
+      const tip = [side * width0, y0 - 0.2, z0 + tipZ];
+      const nextBase = [side * 0.025, y1, z1];
+      const nextTip = [side * width1, y1 - 0.18, z1 - 0.56 * (1 - next)];
+      addTriangle(base, mid, tip, side > 0 ? 0.75 : 0.3);
+      addTriangle(base, tip, nextBase, side > 0 ? 0.62 : 0.38);
+      addTriangle(nextBase, tip, nextTip, side > 0 ? 0.5 : 0.25);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function addFoliage(scene, seed) {
+  const random = seededRandom(seed + 803);
+  const trees = [];
+  for (let attempt = 0; attempt < 600 && trees.length < 110; attempt += 1) {
+    const angle = random() * TAU;
+    const radius = 32 + Math.sqrt(random()) * 195;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    const y = islandHeightAt(x, z, seed);
+    if (y < 7 || y > 38 || random() < 0.24) continue;
+    trees.push({ x, y, z, yaw: random() * TAU, scale: 0.68 + random() * 0.42, phase: random() * TAU });
+  }
+  const trunks = new THREE.InstancedMesh(createPalmTrunkGeometry(), new THREE.MeshStandardMaterial({ color: '#795438', roughness: 0.95 }), trees.length);
+  const fronds = new THREE.InstancedMesh(createPalmFrondGeometry(), new THREE.MeshStandardMaterial({ color: '#376b4d', roughness: 0.9, side: THREE.DoubleSide, vertexColors: true }), trees.length * 7);
+  trunks.name = 'instanced palm trunks';
+  fronds.name = 'instanced palm fronds';
+  trunks.castShadow = true;
+  trunks.receiveShadow = true;
+  fronds.castShadow = true;
+  fronds.receiveShadow = true;
+  const treeDummy = new THREE.Object3D();
+  const frondDummy = new THREE.Object3D();
+  trees.forEach((tree, treeIndex) => {
+    treeDummy.position.set(tree.x, tree.y, tree.z);
+    treeDummy.rotation.y = tree.yaw;
+    treeDummy.scale.setScalar(tree.scale);
+    treeDummy.updateMatrix();
+    trunks.setMatrixAt(treeIndex, treeDummy.matrix);
+    trunks.setColorAt(treeIndex, new THREE.Color().setHSL(0.075 + random() * 0.025, 0.28 + random() * 0.16, 0.25 + random() * 0.13));
+    for (let leaf = 0; leaf < 7; leaf += 1) {
+      const direction = leaf / 7 * TAU + tree.yaw;
+      const index = treeIndex * 7 + leaf;
+      frondDummy.position.set(tree.x + Math.cos(direction) * 0.12 * tree.scale, tree.y + 8.05 * tree.scale, tree.z + Math.sin(direction) * 0.12 * tree.scale);
+      frondDummy.rotation.set(0.08, direction, -0.04);
+      frondDummy.scale.setScalar(tree.scale);
+      frondDummy.updateMatrix();
+      fronds.setMatrixAt(index, frondDummy.matrix);
+      fronds.setColorAt(index, new THREE.Color().setHSL(0.29 + random() * 0.045, 0.34 + random() * 0.24, 0.27 + random() * 0.17));
+    }
+  });
+  trunks.computeBoundingSphere();
+  fronds.computeBoundingSphere();
+  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
+  if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
+  scene.add(trunks, fronds);
+
+  const grassGeometry = new THREE.BufferGeometry();
+  grassGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
+    -0.09, 0, 0, 0, 0.76, 0, 0.09, 0, 0,
+    -0.07, 0, -0.03, 0, 0.55, -0.03, 0.07, 0, -0.03,
+    -0.08, 0, 0.04, 0, 0.63, 0.04, 0.08, 0, 0.04
+  ], 3));
+  grassGeometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  grassGeometry.computeVertexNormals();
+  const grassMaterial = new THREE.MeshStandardMaterial({ color: '#788d52', roughness: 1, side: THREE.DoubleSide });
+  grassMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms[GRASS_WIND_UNIFORM] = { value: 0 };
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nuniform float ${GRASS_WIND_UNIFORM};`);
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n#ifdef USE_INSTANCING\n  float windPhase = ${GRASS_WIND_UNIFORM} * 1.4 + instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.09;\n  transformed.x += sin(windPhase) * max(0.0, transformed.y) * 0.11;\n  transformed.z += cos(windPhase * 0.82) * max(0.0, transformed.y) * 0.06;\n#endif`);
+    grassMaterial.userData.windShader = shader;
+  };
+  grassMaterial.customProgramCacheKey = () => 'castaway-instanced-grass-wind-v1';
+  const grassCapacity = 1500;
+  const grass = new THREE.InstancedMesh(grassGeometry, grassMaterial, grassCapacity);
+  grass.name = 'instanced coastal grass';
+  grass.castShadow = false;
+  grass.receiveShadow = false;
+  const grassDummy = new THREE.Object3D();
+  let grassCount = 0;
+  for (let attempt = 0; attempt < 4500 && grassCount < grassCapacity; attempt += 1) {
+    const angle = random() * TAU;
+    const radius = 18 + Math.sqrt(random()) * 216;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    const y = islandHeightAt(x, z, seed);
+    if (y < 2.5 || y > 27 || random() < 0.43) continue;
+    grassDummy.position.set(x, y + 0.025, z);
+    grassDummy.rotation.y = random() * TAU;
+    const scale = 0.36 + random() * 0.58;
+    grassDummy.scale.set(scale, scale, scale);
+    grassDummy.updateMatrix();
+    grass.setMatrixAt(grassCount, grassDummy.matrix);
+    grass.setColorAt(grassCount, new THREE.Color().setHSL(0.22 + random() * 0.07, 0.22 + random() * 0.3, 0.34 + random() * 0.22));
+    grassCount += 1;
+  }
+  grass.count = grassCount;
+  grass.computeBoundingSphere();
+  if (grass.instanceColor) grass.instanceColor.needsUpdate = true;
+  scene.add(grass);
+
+  const rockGeometry = new THREE.IcosahedronGeometry(1, 1);
+  const rockMesh = new THREE.InstancedMesh(rockGeometry, new THREE.MeshStandardMaterial({ color: '#77817a', roughness: 1 }), 150);
+  const dummy = new THREE.Object3D();
+  let rockCount = 0;
+  for (let attempt = 0; attempt < 500 && rockCount < 150; attempt += 1) {
+    const angle = random() * TAU;
+    const radius = 75 + random() * 208;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    const y = islandHeightAt(x, z, seed);
+    if (y < 0.8 || y > 58 || random() < 0.55) continue;
+    const scaleX = 0.45 + random() * 1.9;
+    const scaleY = 0.35 + random() * 1.0;
+    const scaleZ = 0.55 + random() * 1.5;
+    dummy.position.set(x, y + scaleY * 0.45, z);
+    dummy.rotation.set(random() * 0.24, random() * TAU, random() * 0.24);
+    dummy.scale.set(scaleX, scaleY, scaleZ);
+    dummy.updateMatrix();
+    rockMesh.setMatrixAt(rockCount, dummy.matrix);
+    rockMesh.setColorAt(rockCount, new THREE.Color().setHSL(0.24 + random() * 0.08, 0.07 + random() * 0.11, 0.32 + random() * 0.22));
+    rockCount += 1;
+  }
+  rockMesh.count = rockCount;
+  if (rockMesh.instanceColor) rockMesh.instanceColor.needsUpdate = true;
+  rockMesh.computeBoundingSphere();
+  rockMesh.castShadow = true;
+  rockMesh.receiveShadow = true;
+  scene.add(rockMesh);
+  return { trees, trunks, fronds, grass, grassCount, trunkDummy: new THREE.Object3D(), frondDummy: new THREE.Object3D() };
+}
+
+function updateFoliage(foliage, elapsed, windSpeed) {
+  if (!foliage) return;
+  const { trunkDummy, frondDummy } = foliage;
+  const sway = Math.max(0.2, Math.min(2.4, 0.42 + windSpeed * 0.075));
+  foliage.trees.forEach((tree, treeIndex) => {
+    const gust = Math.sin(elapsed * 0.63 + tree.phase) * 0.035 * sway;
+    trunkDummy.position.set(tree.x, tree.y, tree.z);
+    trunkDummy.rotation.set(gust * 0.12, tree.yaw, -gust * 0.2);
+    trunkDummy.scale.setScalar(tree.scale);
+    trunkDummy.updateMatrix();
+    foliage.trunks.setMatrixAt(treeIndex, trunkDummy.matrix);
+    for (let leaf = 0; leaf < 7; leaf += 1) {
+      const direction = leaf / 7 * TAU + tree.yaw;
+      const index = treeIndex * 7 + leaf;
+      frondDummy.position.set(tree.x + Math.cos(direction) * 0.12 * tree.scale, tree.y + 8.05 * tree.scale, tree.z + Math.sin(direction) * 0.12 * tree.scale);
+      frondDummy.rotation.set(0.08 + gust * 0.6, direction, -0.04 + gust);
+      frondDummy.scale.setScalar(tree.scale);
+      frondDummy.updateMatrix();
+      foliage.fronds.setMatrixAt(index, frondDummy.matrix);
+    }
+  });
+  foliage.trunks.instanceMatrix.needsUpdate = true;
+  foliage.fronds.instanceMatrix.needsUpdate = true;
+  const grassShader = foliage.grass.material.userData.windShader;
+  setGrassWindTime(grassShader, elapsed);
+}
+
+
+function addClouds(scene) {
+  const random = seededRandom(SEED + 77);
+  const clouds = [];
+  let count = 0;
+  for (let i = 0; i < 15; i += 1) {
+    const puffs = [];
+    for (let puff = 0; puff < 4 + Math.floor(random() * 4); puff += 1) {
+      puffs.push({ x: (random() - 0.5) * 23, y: random() * 3.5, z: (random() - 0.5) * 11, size: 5 + random() * 6, color: 0.9 + random() * 0.1 });
+    }
+    const angle = random() * TAU;
+    const radius = 350 + random() * 340;
+    clouds.push({ angle, radius, y: 96 + random() * 80, speed: (0.0017 + random() * 0.0025) * (random() > 0.5 ? 1 : -1), puffs, start: count });
+    count += puffs.length;
+  }
+  const mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshStandardMaterial({ color: '#f2e4d2', roughness: 1, transparent: true, opacity: 0.42, depthWrite: false }), count);
+  mesh.name = 'instanced tropical cumulus';
+  mesh.castShadow = false;
+  mesh.receiveShadow = false;
+  mesh.frustumCulled = false;
+  const dummy = new THREE.Object3D();
+  clouds.forEach((cloud) => cloud.puffs.forEach((puff, localIndex) => {
+    const index = cloud.start + localIndex;
+    dummy.position.set(Math.cos(cloud.angle) * cloud.radius + puff.x, cloud.y + puff.y, Math.sin(cloud.angle) * cloud.radius + puff.z);
+    dummy.scale.set(puff.size, puff.size * 0.42, puff.size * 0.62);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(index, dummy.matrix);
+    mesh.setColorAt(index, new THREE.Color(puff.color, puff.color * 0.99, puff.color * 0.96));
+  }));
+  mesh.count = count;
+  mesh.computeBoundingSphere();
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  scene.add(mesh);
+  return { mesh, clouds, dummy };
+}
+
+function updateClouds(cloudState, delta) {
+  const { mesh, clouds, dummy } = cloudState;
+  clouds.forEach((cloud) => {
+    cloud.angle += cloud.speed * delta;
+    const centerX = Math.cos(cloud.angle) * cloud.radius;
+    const centerZ = Math.sin(cloud.angle) * cloud.radius;
+    cloud.puffs.forEach((puff, localIndex) => {
+      dummy.position.set(centerX + puff.x, cloud.y + puff.y, centerZ + puff.z);
+      dummy.scale.set(puff.size, puff.size * 0.42, puff.size * 0.62);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(cloud.start + localIndex, dummy.matrix);
+    });
+  });
+  mesh.instanceMatrix.needsUpdate = true;
+}
+
+
+function addGulls(scene) {
+  const material = new THREE.MeshStandardMaterial({ color: '#f2eee2', roughness: 0.85 });
+  const birds = [];
+  for (let index = 0; index < 5; index += 1) {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), material);
+    body.scale.set(1.3, 0.65, 0.7);
+    group.add(body);
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(new THREE.CapsuleGeometry(0.05, 1.2, 3, 5), material);
+      wing.position.x = side * 0.6;
+      wing.rotation.z = side * 1.32;
+      group.add(wing);
+    }
+    group.userData = { angle: index / 5 * TAU, radius: 34 + index * 5, speed: 0.075 + index * 0.009, phase: index * 1.7 };
+    scene.add(group);
+    birds.push(group);
+  }
+  return birds;
+}
+
+function createActor(scene) {
+  const actor = new THREE.Group();
+  actor.name = 'survivor';
+  const skin = new THREE.MeshStandardMaterial({ color: '#c99066', roughness: 0.82 });
+  const shirt = new THREE.MeshStandardMaterial({ color: '#df784c', roughness: 0.85 });
+  const shorts = new THREE.MeshStandardMaterial({ color: '#304b48', roughness: 0.92 });
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.42, 0.65, 5, 9), shirt);
+  torso.position.y = 1.12;
+  actor.add(torso);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.3, 14, 12), skin);
+  head.position.y = 1.95;
+  actor.add(head);
+  for (const side of [-1, 1]) {
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.12, 0.48, 4, 7), skin);
+    arm.position.set(side * 0.51, 1.2, 0);
+    arm.rotation.z = -side * 0.15;
+    actor.add(arm);
+    const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.5, 4, 7), shorts);
+    leg.position.set(side * 0.19, 0.18, 0);
+    actor.add(leg);
+  }
+  actor.traverse((object) => { if (object.isMesh) { object.castShadow = true; object.receiveShadow = true; } });
+  scene.add(actor);
+  return actor;
+}
+
+function createWreck(scene) {
+  const group = new THREE.Group();
+  const wood = new THREE.MeshStandardMaterial({ color: '#674a35', roughness: 0.96 });
+  const sail = new THREE.MeshStandardMaterial({ color: '#cbb995', roughness: 1, side: THREE.DoubleSide });
+  const hull = new THREE.Mesh(new THREE.CapsuleGeometry(1.2, 8, 4, 8), wood);
+  hull.rotation.z = Math.PI / 2;
+  hull.position.y = 0.8;
+  group.add(hull);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 8.6, 7), wood);
+  mast.position.set(0.3, 4.5, 0.2);
+  mast.rotation.z = 0.25;
+  group.add(mast);
+  const tornSail = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 4.2), sail);
+  tornSail.position.set(1.1, 4.7, 0.25);
+  tornSail.rotation.y = 0.6;
+  group.add(tornSail);
+  group.position.set(-5, 0.1, 242);
+  group.rotation.y = 0.4;
+  group.traverse((object) => { if (object.isMesh) { object.castShadow = true; object.receiveShadow = true; } });
+  scene.add(group);
+  return group;
+}
+
+function createResources(scene, seed) {
+  const random = seededRandom(seed + 991);
+  const nodes = [];
+  const materials = {
+    stick: new THREE.MeshStandardMaterial({ color: '#8a6042', roughness: 1 }), stone: new THREE.MeshStandardMaterial({ color: '#89958f', roughness: 1 }),
+    coconut: new THREE.MeshStandardMaterial({ color: '#805b3d', roughness: 0.95 }), fiber: new THREE.MeshStandardMaterial({ color: '#a2a773', roughness: 1 }),
+    palmLeaf: new THREE.MeshStandardMaterial({ color: '#4b8052', roughness: 0.95, side: THREE.DoubleSide }), clay: new THREE.MeshStandardMaterial({ color: '#a87551', roughness: 1 }),
+    flint: new THREE.MeshStandardMaterial({ color: '#313c3d', roughness: 0.55, metalness: 0.12 }), bamboo: new THREE.MeshStandardMaterial({ color: '#9ba766', roughness: 0.85 }),
+    shell: new THREE.MeshStandardMaterial({ color: '#d4ad91', roughness: 0.55 }), driftwood: new THREE.MeshStandardMaterial({ color: '#654d3c', roughness: 1 }),
+    resin: new THREE.MeshStandardMaterial({ color: '#d18a43', roughness: 0.3, emissive: '#4d2609', emissiveIntensity: 0.25 })
+  };
+  const geometries = {
+    stick: new THREE.CylinderGeometry(0.08, 0.12, 1.4, 5), stone: new THREE.IcosahedronGeometry(0.42, 1), coconut: new THREE.SphereGeometry(0.34, 10, 8),
+    fiber: new THREE.CapsuleGeometry(0.07, 0.55, 3, 5), palmLeaf: new THREE.ConeGeometry(0.3, 1.1, 5), clay: new THREE.DodecahedronGeometry(0.38, 0),
+    flint: new THREE.OctahedronGeometry(0.38, 0), bamboo: new THREE.CylinderGeometry(0.09, 0.12, 1.7, 6), shell: new THREE.ConeGeometry(0.28, 0.4, 7),
+    driftwood: new THREE.CylinderGeometry(0.13, 0.19, 1.5, 6), resin: new THREE.SphereGeometry(0.2, 9, 8)
+  };
+  const addNode = (type, x, z, scale = 1, yaw = 0) => {
+    const y = islandHeightAt(x, z, seed);
+    if (y < 0.1 || y > 50) return;
+    const low = ['stick', 'driftwood', 'bamboo', 'palmLeaf', 'fiber'].includes(type);
+    const mesh = new THREE.Mesh(geometries[type], materials[type]);
+    mesh.position.set(x, y + (low ? 0.2 : 0.42), z);
+    mesh.rotation.set(0.05, yaw, ['stick', 'driftwood', 'bamboo'].includes(type) ? Math.PI / 2 : 0.03);
+    mesh.scale.setScalar(scale);
+    mesh.castShadow = true;
+    mesh.userData = { resource: type, resourceId: `${type}:${x.toFixed(2)}:${z.toFixed(2)}`, available: true };
+    scene.add(mesh);
+    nodes.push(mesh);
+  };
+  const types = Object.keys(geometries);
+  for (let i = 0; i < 126; i += 1) {
+    const angle = random() * TAU;
+    const radius = 10 + Math.sqrt(random()) * 220;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    const height = islandHeightAt(x, z, seed);
+    if (height < 0.7 || height > 52) continue;
+    addNode(types[Math.floor(random() * types.length)], x, z, 0.72 + random() * 0.62, random() * TAU);
+  }
+  addNode('stick', 1.6, 235.2, 0.82, 0.3);
+  addNode('stone', -2.7, 234.6, 0.9, 1.2);
+  addNode('coconut', 0.2, 231, 0.92, 0.6);
+  addNode('fiber', 2.5, 233.2, 1, 2.1);
+  addNode('palmLeaf', -1.3, 233.1, 0.9, 0.4);
+  addNode('flint', 4, 235.1, 0.82, 1.5);
+  addNode('clay', -4.4, 235.2, 0.9, 2.7);
+  return nodes;
+}
+
+function addBeam(group, from, to, radius, material) {
+  const start = new THREE.Vector3(...from);
+  const end = new THREE.Vector3(...to);
+  const direction = end.clone().sub(start);
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.8, radius, direction.length(), 6), material);
+  mesh.position.copy(start).add(end).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+  mesh.castShadow = true;
+  group.add(mesh);
+  return mesh;
+}
+
+function createStructureVisual(type) {
+  const group = new THREE.Group();
+  const wood = new THREE.MeshStandardMaterial({ color: '#826042', roughness: 0.92 });
+  const dark = new THREE.MeshStandardMaterial({ color: '#5d4432', roughness: 0.96 });
+  const leaves = new THREE.MeshStandardMaterial({ color: '#597c4c', roughness: 0.94, side: THREE.DoubleSide });
+  const box = (w, h, d, x, y, z, material = wood, rotation = 0) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
+    mesh.position.set(x, y, z);
+    mesh.rotation.y = rotation;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  };
+  if (type === 'raftFrame' || type === 'raft') {
+    for (let i = 0; i < 5; i += 1) box(4, 0.16, 0.42, 0, 0.5, (i - 2) * 0.68, i % 2 ? wood : dark);
+    for (const x of [-1.75, 1.75]) addBeam(group, [x, 0.35, -3.5], [x, 0.35, 3.5], 0.13, dark);
+    for (const z of [-3.5, 3.5]) addBeam(group, [-2, 0.36, z], [2, 0.36, z], 0.1, wood);
+  } else if (type === 'platform') {
+    for (let i = 0; i < 5; i += 1) box(3.3, 0.14, 0.48, 0, 0.45, (i - 2) * 0.55, i % 2 ? wood : dark);
+  } else if (type === 'leanTo' || type === 'lean-to' || type === 'aframe') {
+    const tall = type === 'aframe';
+    const front = tall ? 2.65 : 1.1;
+    const back = tall ? 2.65 : 2.25;
+    for (const x of [-1.7, 1.7]) {
+      addBeam(group, [x, 0, -1.25], [x, back, -1.25], 0.09, dark);
+      addBeam(group, [x, 0, 1.25], [x, front, 1.25], 0.09, dark);
+      addBeam(group, [x, back, -1.25], [x, front, 1.25], 0.075, wood);
+    }
+    for (let i = 0; i < 5; i += 1) {
+      const t = i / 4;
+      box(3.5, 0.08, 0.43, 0, lerp(back, front, t), lerp(-1.25, 1.25, t), i % 2 ? leaves : wood, -0.35);
+    }
+  } else if (type === 'wall' || type === 'door') {
+    box(3, 2.1, 0.18, 0, 1.1, 0, leaves);
+    addBeam(group, [-1.6, 0, 0], [-1.6, 2.3, 0], 0.08, dark);
+    addBeam(group, [1.6, 0, 0], [1.6, 2.3, 0], 0.08, dark);
+    if (type === 'door') box(1, 1.95, 0.14, 0, 1, -0.1, wood);
+  } else if (type === 'dryingRack') {
+    for (const x of [-0.9, 0.9]) addBeam(group, [x, 0, 0], [x, 1.7, 0], 0.07, dark);
+    addBeam(group, [-1, 1.65, 0], [1, 1.65, 0], 0.06, wood);
+  } else if (type === 'rainCollector') {
+    for (const x of [-1, 1]) addBeam(group, [x, 0, 0], [x, 1.5, 0], 0.07, dark);
+    box(2.5, 0.08, 1.7, 0, 1.45, 0, leaves);
+  } else if (type === 'storageCrate') {
+    box(1.2, 0.8, 1.1, 0, 0.45, 0, dark);
+    box(1.26, 0.08, 1.16, 0, 0.9, 0, wood);
+  } else {
+    addBeam(group, [-1, 0, -1], [1, 1.4, 1], 0.08, wood);
+    addBeam(group, [1, 0, -1], [-1, 1.4, 1], 0.08, wood);
+  }
+  return group;
+}
+
+function addRaftRigVisual(group) {
+  if (!group || group.userData.rigged) return;
+  const mastMaterial = new THREE.MeshStandardMaterial({ color: '#684d37', roughness: 0.92 });
+  const sailMaterial = new THREE.MeshStandardMaterial({ color: '#c7b592', roughness: 0.95, side: THREE.DoubleSide });
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 4.1, 7), mastMaterial);
+  mast.position.set(0, 2.55, 0);
+  group.add(mast);
+  const sail = new THREE.Mesh(new THREE.PlaneGeometry(2.55, 3.1), sailMaterial);
+  sail.position.set(0.8, 3, 0);
+  sail.rotation.y = Math.PI / 2;
+  group.add(sail);
+  const keel = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.34, 4.5), mastMaterial);
+  keel.position.y = -0.18;
+  group.add(keel);
+  group.userData.rigged = true;
+}
+
+function createFireVisual() {
+  const group = new THREE.Group();
+  const stone = new THREE.MeshStandardMaterial({ color: '#73756c', roughness: 1 });
+  const wood = new THREE.MeshStandardMaterial({ color: '#553926', roughness: 1 });
+  const flameMaterial = new THREE.MeshStandardMaterial({ color: '#ff8b38', emissive: '#fa4e11', emissiveIntensity: 1.7, roughness: 0.25, transparent: true, opacity: 0.9 });
+  for (let i = 0; i < 8; i += 1) {
+    const angle = i / 8 * TAU;
+    const rock = new THREE.Mesh(new THREE.IcosahedronGeometry(0.28, 0), stone);
+    rock.position.set(Math.cos(angle) * 0.68, 0.15, Math.sin(angle) * 0.68);
+    rock.scale.set(1.2, 0.7, 0.9);
+    group.add(rock);
+  }
+  for (let i = 0; i < 3; i += 1) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 1.1, 6), wood);
+    log.position.y = 0.25;
+    log.rotation.z = Math.PI / 2;
+    log.rotation.y = i * Math.PI / 3;
+    group.add(log);
+  }
+  const flame = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.2, 9), flameMaterial);
+  flame.position.y = 0.8;
+  group.add(flame);
+  const light = new THREE.PointLight('#ff8c4d', 2.4, 20, 1.5);
+  light.position.y = 1.4;
+  group.add(light);
+  group.userData = { flame, light };
+  group.traverse((object) => { if (object.isMesh) object.castShadow = true; });
+  return group;
+}
+
+function findWater(x, z, time, seaLevel, weather) {
+  for (let radius = 0.75; radius <= 28; radius += 0.65) {
+    for (let index = 0; index < 24; index += 1) {
+      const angle = index / 24 * TAU;
+      const px = x + Math.cos(angle) * radius;
+      const pz = z + Math.sin(angle) * radius;
+      const ground = islandHeightAt(px, pz, SEED);
+      const surface = sampleOceanSurface(px, pz, time, { weather, seaLevel });
+      if (ground < surface.height + 0.2) return { x: px, y: surface.height + 0.12, z: pz };
+    }
+  }
+  return null;
+}
+
+function disposeSceneResources(root) {
+  const geometries = new Set();
+  const materials = new Set();
+  const textures = new Set();
+  root?.traverse?.((object) => {
+    if (object.geometry) geometries.add(object.geometry);
+    for (const material of (Array.isArray(object.material) ? object.material : [object.material])) {
+      if (!material) continue;
+      materials.add(material);
+      for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+    }
+  });
+  for (const texture of textures) texture.dispose();
+  for (const material of materials) material.dispose();
+  for (const geometry of geometries) geometry.dispose();
+}
+
+function smoothAngle(current, target, amount) {
+  const difference = Math.atan2(Math.sin(target - current), Math.cos(target - current));
+  return current + difference * amount;
+}
+
+export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () => {} } = {}) {
+  const savedState = get(gameState);
+  const savedPlayer = savedState.player || {};
+  const initialQuality = get(settings).quality || 'balanced';
+  let quality = initialQuality;
+  const basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
+  const scene = new THREE.Scene();
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
+  renderer.setSize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight, false);
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.info.autoReset = false;
+  const postFx = createPostProcessor(renderer);
+  const qualityGovernor = createQualityGovernor({ quality, onChange: (change) => {
+    quality = change.quality;
+    renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
+    resize();
+    settings.update((current) => ({ ...current, quality }));
+    gameState.notify(`Performance governor: ${quality} render scale · ${change.reason}.`, 'info');
+  } });
+  let selectedTheme = 'obsidian';
+  const unsubscribeTheme = activeTheme.subscribe((value) => { selectedTheme = value; });
+  const camera = new THREE.PerspectiveCamera(59, 1, 0.1, 1800);
+  const world = createTerrain(SEED);
+  scene.add(world);
+  const sky = makeSky(scene);
+  const water = createOcean(scene);
+  const foliage = addFoliage(scene, SEED);
+  const clouds = addClouds(scene);
+  const gulls = addGulls(scene);
+  const wreck = createWreck(scene);
+  const actor = createActor(scene);
+  const animatedActor = new THREE.Group();
+  animatedActor.name = 'animated castaway survivor';
+  animatedActor.visible = false;
+  scene.add(animatedActor);
+  let characterAnimator = null;
+  let characterReady = false;
+  let activeGesture = null;
+  let destroyed = false;
+  const initialYaw = (savedPlayer.heading || 0) * Math.PI / 180;
+  let visualYaw = Math.PI - initialYaw;
+  new GLTFLoader().load('/models/castaway-human.glb', (gltf) => {
+    if (destroyed) { disposeSceneResources(gltf.scene); return; }
+    const rig = gltf.scene;
+    const accessoryPattern = /axe|shield|mug|barbarian[_ ](?:hat|cape)/i;
+    rig.traverse((object) => {
+      if (object.isMesh) {
+        if (accessoryPattern.test(object.name)) object.visible = false;
+        object.castShadow = true;
+        object.receiveShadow = true;
+        if (object.isSkinnedMesh) object.frustumCulled = false;
+      }
+    });
+    const bounds = new THREE.Box3();
+    rig.updateMatrixWorld(true);
+    rig.traverse((object) => { if (object.isMesh && object.visible) bounds.expandByObject(object); });
+    const height = bounds.getSize(new THREE.Vector3()).y;
+    if (!Number.isFinite(height) || height < 0.5) { disposeSceneResources(rig); return; }
+    const scale = 1.72 / height;
+    rig.scale.setScalar(scale);
+    rig.updateMatrixWorld(true);
+    const scaledBounds = new THREE.Box3().setFromObject(rig);
+    rig.position.y -= scaledBounds.min.y;
+    const clips = gltf.animations || [];
+    const requiredClips = ['Idle', 'Walking_A', 'Running_A', 'Jump_Full_Short'];
+    if (!requiredClips.every((name) => clips.some((clip) => clip.name === name))) { disposeSceneResources(rig); return; }
+    animatedActor.add(rig);
+    characterAnimator = createHumanAnimator(rig, clips);
+    characterAnimator.transition({ clip: 'Idle', timeScale: 1, loop: true });
+    characterReady = true;
+    animatedActor.visible = !player.firstPerson;
+    actor.visible = false;
+    console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips');
+  }, undefined, (error) => {
+    if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
+  });
+  const resources = createResources(scene, SEED);
+  const depleted = new Set(savedState.depletedResources || []);
+  for (const node of resources) if (depleted.has(node.userData.resourceId)) { node.visible = false; node.userData.available = false; }
+  const builtVisuals = new Map();
+  let raftVisual = null;
+  for (const piece of savedState.built || []) {
+    const visual = createStructureVisual(piece.type);
+    visual.position.set(piece.x, piece.y || 0, piece.z);
+    visual.rotation.y = piece.rotation || 0;
+    scene.add(visual);
+    builtVisuals.set(piece.id, visual);
+    if (piece.type === 'raftFrame' || piece.type === 'raft') raftVisual = visual;
+  }
+  if (raftVisual && savedState.raft?.seaworthy) addRaftRigVisual(raftVisual);
+  const savedClock = Number.isFinite(savedState.clock) ? savedState.clock : 6.1;
+  let islandDay = Math.max(1, savedState.day || 1);
+  let player = {
+    x: Number.isFinite(savedPlayer.x) ? savedPlayer.x : 0,
+    y: Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1) ? savedPlayer.y : islandHeightAt(0, 235, SEED),
+    z: Number.isFinite(savedPlayer.z) && (savedPlayer.z !== 235 || islandDay > 1) ? savedPlayer.z : 235,
+    vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
+    grounded: savedPlayer.grounded !== false, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
+    firstPerson: get(settings).firstPerson, stepPhase: 0, oxygen: savedPlayer.oxygen ?? 45,
+    bodyTemp: savedPlayer.bodyTemp ?? 36.8, elapsed: Number.isFinite(savedState.sceneTime) ? savedState.sceneTime : 0,
+    simClock: savedClock, vitalsElapsed: 0, fireElapsed: 0, publishElapsed: 0
+  };
+  let cameraDistance = 7.7;
+  let weatherType = ['clear', 'trade', 'squall', 'storm'].includes(savedState.weather) ? savedState.weather : 'clear';
+  let currentTide = tideHeight(player.simClock) * 0.42;
+  let lastWeatherDay = islandDay;
+  let lastEcologyDay = Math.max(1, savedState.ecology?.day || islandDay);
+  let lastRescueWindow = Math.floor(player.simClock * 2);
+  let raftRuntime = null;
+  let raftTravelDistance = savedState.raft?.distance || 0;
+  if (savedState.raft?.launched) {
+    const surface = sampleOceanSurface(savedState.raft.x || 0, savedState.raft.z || 0, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+    raftRuntime = {
+      ...createRaftState({ x: savedState.raft.x || 0, y: Number.isFinite(savedState.raft.y) ? savedState.raft.y : surface.height + 0.12, z: savedState.raft.z || 0, yaw: (savedState.raft.heading || 0) * Math.PI / 180 + Math.PI }),
+      ...savedState.raft, seaworthy: Boolean(savedState.raft.seaworthy), sailTrim: savedState.raft.sailTrim ?? 0.5, rudder: 0
+    };
+    if (savedState.raft.aboard) {
+      player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
+      player.yaw = raftRuntime.yaw - Math.PI; player.grounded = false; player.swimming = false;
+    }
+  }
+  let fireGroup = null;
+  if (savedState.fire?.lit && Number.isFinite(savedState.fire.x) && Number.isFinite(savedState.fire.z)) {
+    fireGroup = createFireVisual();
+    fireGroup.position.set(savedState.fire.x, savedState.fire.y || 0, savedState.fire.z);
+    scene.add(fireGroup);
+  }
+  const target = new THREE.Vector3();
+  const cameraPosition = new THREE.Vector3();
+  const cameraLook = new THREE.Vector3();
+  const input = createInputRouter(canvas, (action, value) => {
+    if (action === 'camera') player.firstPerson = Boolean(value);
+    if (action === 'interact') interact();
+    if (action === 'use') useItem();
+    if (action === 'journal') onAction('journal');
+    if (action === 'escape') onAction('escape');
+  });
+  let ghostTimer = null;
+  let ghostActive = false;
+  let morseTimer = null;
+  let resizeObserver;
+  let lastDiscovery = '';
+
+  function nearestResource() {
+    let nearest = null;
+    let distance = Infinity;
+    for (const node of resources) {
+      if (!node.userData.available) continue;
+      const next = Math.hypot(node.position.x - player.x, node.position.z - player.z);
+      if (next < distance) { nearest = node; distance = next; }
+    }
+    return { node: nearest, distance };
+  }
+
+  function playHumanGesture(clip) {
+    const duration = characterAnimator?.duration(clip) || 0.8;
+    activeGesture = { clip, until: player.elapsed + duration };
+    characterAnimator?.transition({ clip, timeScale: 1, loop: false, restart: true }, 0.12);
+  }
+
+  function updateActionHint() {
+    const near = nearestResource();
+    let action = { label: 'Gather', icon: '✦', kind: 'gather', enabled: near.distance < 4.2 };
+    if (player.swimming) action = { label: 'Swim', icon: '↗', kind: 'swim', enabled: true };
+    if (near.node && near.distance < 4.2) {
+      const labels = { stick: 'Pick up stick', stone: 'Gather stone', coconut: 'Take coconut', fiber: 'Gather fiber', palmLeaf: 'Gather palm leaf', clay: 'Collect clay', flint: 'Pick up flint', bamboo: 'Gather bamboo', shell: 'Collect shell', driftwood: 'Collect driftwood', resin: 'Gather resin' };
+      const icons = { stick: '⌁', stone: '◈', coconut: '◉', fiber: '❋', palmLeaf: '❋', clay: '◌', flint: '◆', bamboo: '↟', shell: '◍', driftwood: '⌁', resin: '◉' };
+      action = { label: labels[near.node.userData.resource], icon: icons[near.node.userData.resource], kind: 'gather', enabled: true };
+    }
+    gameState.update((state) => ({ ...state, activeAction: action }));
+  }
+
+  function interact() {
+    const voyage = get(gameState).raft;
+    if (voyage?.aboard) return disembarkRaft();
+    if (voyage?.launched && Math.hypot(voyage.x - player.x, voyage.z - player.z) < 7.5) return boardRaft();
+    const near = nearestResource();
+    if (near.node && near.distance < 4.6) {
+      const type = near.node.userData.resource;
+      near.node.visible = false;
+      near.node.userData.available = false;
+      gameState.update((state) => ({
+        ...state,
+        inventory: { ...state.inventory, [type]: (state.inventory[type] || 0) + 1 },
+        depletedResources: [...new Set([...(state.depletedResources || []), near.node.userData.resourceId])],
+        goals: { ...state.goals, water: state.goals.water || type === 'coconut' }
+      }));
+      playHumanGesture('PickUp');
+      gameState.notify(`${type === 'palmLeaf' ? 'Palm leaf' : type[0].toUpperCase() + type.slice(1)} gathered`, 'success');
+      return;
+    }
+    gameState.notify('Nothing within reach. Move closer to a resource or raft.', 'info');
+  }
+
+  function discoverNearby() {
+    const state = get(gameState);
+    const found = LANDMARKS.filter((landmark) => !state.discovered.includes(landmark.id) && Math.hypot(landmark.x - player.x, landmark.z - player.z) <= landmark.radius);
+    if (!found.length) return;
+    const ids = [...state.discovered, ...found.map((item) => item.id)];
+    const bonuses = { ...state.bonuses };
+    const inventory = { ...state.inventory };
+    const vitals = { ...state.vitals };
+    const goals = { ...state.goals, landmarks: ids.length };
+    for (const landmark of found) {
+      if (landmark.id === 'volcano') { bonuses.stamina += 10; vitals.energy = Math.min(100, vitals.energy + 10); }
+      if (landmark.id === 'radio') bonuses.signal += 0.18;
+      if (['lighthouse', 'lagoon', 'satellite'].includes(landmark.id)) bonuses.mapReveal += 1;
+      if (landmark.id === 'reef') { inventory.driftwood = (inventory.driftwood || 0) + 1; inventory.shell = (inventory.shell || 0) + 1; }
+      if (['waterfall', 'lagoon'].includes(landmark.id)) goals.water = true;
+    }
+    const entries = [...(state.journal?.entries || []), ...found.map((item) => ({ day: islandDay, text: `Discovered ${item.name}. ${item.note}`, type: 'discovery', landmark: item.id, at: Date.now() }))];
+    gameState.update((current) => ({ ...current, discovered: ids, bonuses, inventory, vitals, goals, journal: { ...current.journal, entries } }));
+    gameState.notify(`Discovered: ${found[0].name}`, 'success');
+    if (canvas.toBlob) canvas.toBlob((blob) => {
+      if (!blob || destroyed) return;
+      gameState.update((current) => ({ ...current, journal: { ...current.journal, screenshots: [...current.journal.screenshots, { landmark: found[0].id, day: current.day, blob, createdAt: Date.now() }] } }));
+    }, 'image/jpeg', 0.78);
+  }
+
+  function useItem() {
+    let message = '';
+    gameState.update((state) => {
+      const inventory = { ...state.inventory };
+      const vitals = { ...state.vitals };
+      if (inventory.coconut > 0 && (vitals.water < 99 || vitals.food < 95)) {
+        inventory.coconut -= 1;
+        vitals.water = Math.min(100, vitals.water + 22);
+        vitals.food = Math.min(100, vitals.food + 7);
+        message = 'Coconut water is safe to drink. +22 hydration.';
+      } else if ((inventory.cookedFish || 0) > 0 && vitals.food < 100) {
+        inventory.cookedFish -= 1;
+        vitals.food = Math.min(100, vitals.food + 26);
+        message = 'Cooked fish eaten. +26 food.';
+      } else if ((inventory.fish || 0) > 0 && vitals.food < 100) {
+        inventory.fish -= 1;
+        vitals.food = Math.min(100, vitals.food + 10);
+        message = 'Raw fish eaten. Cook it first for safer food.';
+      }
+      return { ...state, inventory, vitals };
+    });
+    if (message) {
+      playHumanGesture('Interact');
+      gameState.notify(message, 'success');
+    } else gameState.notify('No usable food or water in the pack.', 'warning');
+  }
+
+  function lightFire(method = 'bow-drill') {
+    const state = get(gameState);
+    const inventory = { ...state.inventory };
+    const tool = { 'bow-drill': 'bowDrill', 'flint-and-steel': 'fireKit', lens: 'lens' }[method];
+    if (tool && !inventory[tool]) { gameState.notify(`Craft ${tool === 'bowDrill' ? 'a bow drill' : tool === 'fireKit' ? 'flint and steel' : 'a lens'} first.`, 'warning'); return { ok: false }; }
+    if (!inventory.tinder || !inventory.stick) { gameState.notify('You need dry tinder and a stick for kindling.', 'warning'); return { ok: false }; }
+    const x = player.x + Math.sin(player.yaw) * 2.3;
+    const z = player.z - Math.cos(player.yaw) * 2.3;
+    const y = islandHeightAt(x, z, SEED);
+    if (y < currentTide + 0.8) { gameState.notify('Find a dry patch of ground before lighting a fire.', 'warning'); return { ok: false }; }
+    const sunlight = Math.max(0, Math.sin(((player.simClock - 6) / 24) * TAU));
+    const result = igniteFire(state.fire, method, { hasTinder: true, hasKindling: true, hasFuel: true, sunlight });
+    if (!result.ok) { gameState.notify(result.reason, 'warning'); return result; }
+    inventory.tinder -= 1;
+    inventory.stick -= 1;
+    fireGroup = createFireVisual();
+    fireGroup.position.set(x, y, z);
+    scene.add(fireGroup);
+    gameState.update((current) => ({
+      ...current,
+      inventory,
+      fire: { ...result.fire, x, y, z },
+      goals: { ...current.goals, fire: true },
+      journal: { ...current.journal, entries: [...current.journal.entries, { day: current.day, text: 'A fire was lit on the shore.', type: 'fire' }] }
+    }));
+    gameState.notify('A small fire is burning. Keep it fed and shelter it from rain.', 'success');
+    return { ok: true };
+  }
+
+  function feedFire(green = false) {
+    const state = get(gameState);
+    const resource = green ? 'palmLeaf' : state.inventory.driftwood > 0 ? 'driftwood' : 'stick';
+    if (!state.inventory[resource]) { gameState.notify(`You need ${green ? 'a palm leaf' : 'fuel'} to feed the fire.`, 'warning'); return false; }
+    const inventory = { ...state.inventory, [resource]: state.inventory[resource] - 1 };
+    gameState.patch({ inventory, fire: addFireFuel(state.fire, { kilograms: green ? 0.25 : 0.6, green }) });
+    gameState.notify(green ? 'Green fuel added. The smoke column is thicker.' : 'Dry fuel added to the fire.', 'success');
+    return true;
+  }
+
+  function buildStructure(kind) {
+    const state = get(gameState);
+    if (state.raft?.aboard) { gameState.notify('Disembark before building.', 'warning'); return { ok: false }; }
+    const aliases = { 'lean-to': 'leanTo', aframe: 'aframe', 'rain-collector': 'rainCollector', 'drying-rack': 'dryingRack', 'storage-crate': 'storageCrate', 'raft-frame': 'raftFrame' };
+    const type = aliases[kind] || kind;
+    if ((type === 'raftFrame' || type === 'raft') && state.raft?.built) { gameState.notify('A raft frame is already in this island save.', 'warning'); return { ok: false }; }
+    const x = player.x + Math.sin(player.yaw) * 3.6;
+    const z = player.z - Math.cos(player.yaw) * 3.6;
+    const y = islandHeightAt(x, z, SEED);
+    const slope = Math.max(Math.abs(islandHeightAt(x + 1, z, SEED) - y), Math.abs(islandHeightAt(x - 1, z, SEED) - y), Math.abs(islandHeightAt(x, z + 1, SEED) - y), Math.abs(islandHeightAt(x, z - 1, SEED) - y));
+    const site = validateBuildSite({ x, z, height: y, waterLevel: state.tide, slope: slope / 1.4, existing: state.built });
+    if (!site.valid) { gameState.notify(site.reason, 'warning'); return { ok: false, reason: site.reason }; }
+    const placed = placeBuild(type, { x, y, z, rotation: player.yaw });
+    if (!placed.ok) { gameState.notify(placed.reason, 'warning'); return placed; }
+    const visual = createStructureVisual(type);
+    visual.position.set(placed.piece.x, placed.piece.y, placed.piece.z);
+    visual.rotation.y = placed.piece.rotation;
+    scene.add(visual);
+    builtVisuals.set(placed.piece.id, visual);
+    if (type === 'leanTo' || type === 'aframe') gameState.update((current) => ({ ...current, goals: { ...current.goals, shelter: true }, fire: { ...current.fire, sheltered: true } }));
+    if (type === 'raftFrame' || type === 'raft') {
+      raftVisual = visual;
+      gameState.update((current) => ({ ...current, raft: { ...current.raft, built: true, x: placed.piece.x, y: placed.piece.y, z: placed.piece.z } }));
+    }
+    return placed;
+  }
+
+  function blowEmbers() {
+    const state = get(gameState);
+    if (!state.fire?.lit) { gameState.notify('There are no live embers to fan. Light a fire first.', 'warning'); return false; }
+    gameState.patch({ fire: { ...state.fire, embers: Math.min(1, state.fire.embers + 0.22), temperature: Math.min(850, state.fire.temperature + 38), smoke: Math.max(0.05, state.fire.smoke - 0.04) } });
+    gameState.notify('Blow simulator: the embers flare up.', 'success');
+    return true;
+  }
+
+  function launchRaft() {
+    const state = get(gameState);
+    if (!state.raft?.built || !raftVisual) { gameState.notify('Craft and place a raft frame before launching.', 'warning'); return { ok: false }; }
+    if (state.raft.launched) { gameState.notify('The raft is already in the water.', 'info'); return { ok: false }; }
+    const waterPoint = findWater(state.raft.x, state.raft.z, player.elapsed, currentTide, weatherType);
+    if (!waterPoint) { gameState.notify('Move the raft frame closer to a shoreline, then try again.', 'warning'); return { ok: false }; }
+    const yaw = player.yaw + Math.PI;
+    raftRuntime = { ...createRaftState({ ...waterPoint, yaw }), seaworthy: false, sailTrim: state.raft.sailTrim ?? 0.5, rudder: 0, hull: state.raft.hull ?? 100, aboard: false };
+    raftTravelDistance = state.raft.distance || 0;
+    raftVisual.position.set(waterPoint.x, waterPoint.y, waterPoint.z);
+    raftVisual.rotation.y = yaw;
+    gameState.patch({ raft: { ...state.raft, launched: true, x: waterPoint.x, y: waterPoint.y, z: waterPoint.z, speed: 0, heading: 0, aboard: false } });
+    gameState.notify('Raft launched. Board it, rig a sail and keel, then steer for harbor lights.', 'success');
+    return { ok: true, position: waterPoint };
+  }
+
+  function rigRaft() {
+    const state = get(gameState);
+    if (!state.raft?.launched || !raftRuntime || !raftVisual) { gameState.notify('Launch the raft before rigging it.', 'warning'); return { ok: false }; }
+    if (state.raft.seaworthy) { gameState.notify('The sail and keel are already rigged.', 'info'); return { ok: false }; }
+    if ((state.inventory.sailKit || 0) < 1 || (state.inventory.keelKit || 0) < 1) { gameState.notify('Craft a palm-cloth sail and simple keel first.', 'warning'); return { ok: false }; }
+    const inventory = { ...state.inventory, sailKit: state.inventory.sailKit - 1, keelKit: state.inventory.keelKit - 1 };
+    addRaftRigVisual(raftVisual);
+    raftRuntime.seaworthy = true;
+    gameState.patch({ inventory, raft: { ...state.raft, seaworthy: true } });
+    gameState.notify('Sail and keel rigged. Trim the sail to the trade wind.', 'success');
+    return { ok: true };
+  }
+
+  function boardRaft() {
+    const state = get(gameState);
+    if (!state.raft?.launched || !raftRuntime) { gameState.notify('Launch a raft before boarding.', 'warning'); return { ok: false }; }
+    if (Math.hypot(state.raft.x - player.x, state.raft.z - player.z) > 8) { gameState.notify('Move closer to the raft to board it.', 'warning'); return { ok: false }; }
+    raftRuntime.aboard = true;
+    player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
+    player.swimming = false;
+    gameState.patch({ raft: { ...state.raft, aboard: true } });
+    gameState.notify(state.raft.seaworthy ? 'Aboard. Use the rudder buttons or A/D to steer.' : 'Aboard an unrigged raft. Rig a sail and keel before the voyage.', 'success');
+    return { ok: true };
+  }
+
+  function disembarkRaft() {
+    const state = get(gameState);
+    if (!raftRuntime || !state.raft?.aboard) return { ok: false };
+    raftRuntime.aboard = false;
+    let landing = null;
+    for (let radius = 2; radius <= 12 && !landing; radius += 1) {
+      for (let index = 0; index < 16; index += 1) {
+        const angle = index / 16 * TAU;
+        const x = raftRuntime.x + Math.cos(angle) * radius;
+        const z = raftRuntime.z + Math.sin(angle) * radius;
+        const y = islandHeightAt(x, z, SEED);
+        if (y > currentTide + 0.8) { landing = { x, y, z }; break; }
+      }
+    }
+    if (landing) { player.x = landing.x; player.y = landing.y; player.z = landing.z; player.swimming = false; player.grounded = true; }
+    else { player.x = raftRuntime.x; player.z = raftRuntime.z; player.y = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide }).height - 0.4; player.swimming = true; player.grounded = false; }
+    gameState.patch({ raft: { ...state.raft, aboard: false } });
+    gameState.notify(landing ? 'You stepped ashore.' : 'You left the raft in open water. Swim toward land.', landing ? 'success' : 'warning');
+    return { ok: true, landing };
+  }
+
+  function setSailTrim(value) {
+    const trim = clamp(Number(value) || 0, 0, 1);
+    if (raftRuntime) raftRuntime.sailTrim = trim;
+    gameState.patch({ raft: { ...get(gameState).raft, sailTrim: trim } });
+    return trim;
+  }
+  function setRudder(value) { const rudder = clamp(Number(value) || 0, -1, 1); if (raftRuntime) raftRuntime.rudder = rudder; return rudder; }
+
+  function starFix() {
+    const state = get(gameState);
+    const latitude = poleStarLatitude(-12);
+    const starFix = { latitude, hour: player.simClock, accuracy: 0.5, reference: 'southern-cross' };
+    gameState.patch({ navigation: { ...state.navigation, starFix }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'navigation', text: `Southern star altitude fixed latitude near ${latitude.toFixed(1)}°S.`, at: Date.now() }] } });
+    gameState.notify(`Star fix recorded · approximately ${Math.abs(latitude).toFixed(1)}° S.`, 'success');
+    return starFix;
+  }
+
+  function plotCourse() {
+    const state = get(gameState);
+    const remaining = Math.max(0, 5500 - (state.raft.distance || 0));
+    const speed = Math.max(1, state.raft.speed || (state.raft.seaworthy ? 3.4 : 1.2));
+    const hours = remaining / (speed * 3600);
+    const track = deadReckon(state.navigation?.track || { x: 0, z: 0, distance: 0, error: 0 }, speed * 3600, 180, hours);
+    const course = { bearing: 180, distance: remaining, estimatedHours: hours, speed, track };
+    gameState.patch({ navigation: { ...state.navigation, track, course }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'navigation', text: `Plotted a ${remaining.toFixed(0)} m southbound course. Estimated ${hours.toFixed(2)} h at ${speed.toFixed(1)} m/s.`, at: Date.now() }] } });
+    gameState.notify(`Course plotted · ${remaining.toFixed(0)} m to harbor lights.`, 'success');
+    return course;
+  }
+
+  function attemptSignal(source = 'manual') {
+    const state = get(gameState);
+    const signal = state.signal || { active: false, mirrorAligned: false, attempts: 0 };
+    const bundle = (state.inventory.signalBundle || 0) > 0;
+    const mirror = Boolean(signal.mirrorAligned && daylightAt(player.simClock, islandDay + 40, -12) > 0.08);
+    const cues = {
+      fires: (state.fire?.lit ? 1 : 0) + (bundle ? 2 : 0), greenFuelKg: state.fire?.greenFuelKg || 0,
+      sosVisible: Boolean(signal.active || bundle), mirrorAligned: mirror,
+      visibility: clamp(1 - (weatherForcing(weatherType).cloud || 0) * 0.68, 0.12, 1), weather: weatherType
+    };
+    if (cues.fires <= 0 && !mirror && cues.greenFuelKg <= 0) { gameState.notify('Prepare a lit signal fire, green smoke, signal bundle, or polished mirror first.', 'warning'); return { ok: false, reason: 'no-signal' }; }
+    const result = attemptRescueDetection({ seed: SEED, day: islandDay, hour: player.simClock, cues, signalBonus: state.bonuses.signal || 0 });
+    const nextSignal = { ...signal, active: signal.active || Boolean(bundle || state.fire?.lit), attempts: (signal.attempts || 0) + 1, lastWindow: Math.floor(player.simClock * 2), lastDetection: { ...result, source, at: Date.now() } };
+    if (result.detected) {
+      const inventory = bundle ? { ...state.inventory, signalBundle: Math.max(0, state.inventory.signalBundle - 1) } : state.inventory;
+      gameState.patch({ ending: 'signal', inventory, signal: nextSignal, goals: { ...state.goals, signal: true }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'rescue', text: `A ${result.visitor} spotted the distress signal.`, at: Date.now() }] } });
+      gameState.notify(`Rescue! A ${result.visitor} saw your signal.`, 'success');
+      return { ...result, ok: true };
+    }
+    gameState.patch({ signal: nextSignal, goals: { ...state.goals, signal: true } });
+    if (!result.scheduled) gameState.notify('No search vessel crossed this time window. Keep the signal ready for the next pass.', 'info');
+    else gameState.notify(`${result.visitor} passed, but the signal was not visible enough. Improve smoke or mirror alignment.`, 'warning');
+    return { ...result, ok: false };
+  }
+
+  function raiseSignal() {
+    const state = get(gameState);
+    const bundle = (state.inventory.signalBundle || 0) > 0;
+    const smoke = state.fire?.lit && ((state.fire.greenFuelKg || 0) > 0.2 || (state.fire.smoke || 0) > 0.2);
+    if (!bundle && !smoke && !state.fire?.lit) { gameState.notify('Light a fire and feed it green fuel, or craft a signal-fire bundle, before raising the distress signal.', 'warning'); return { ok: false }; }
+    if (!canSeeSOSLetters({ heightMeters: Math.max(3, player.y + 2), distanceMeters: 5500 }).visible && !smoke && !bundle) { gameState.notify('Raise SOS above the beach line or add green smoke.', 'warning'); return { ok: false }; }
+    gameState.patch({ signal: { ...state.signal, active: true }, goals: { ...state.goals, signal: true } });
+    return attemptSignal('signal-fire');
+  }
+
+  function aimSignalMirror() {
+    const state = get(gameState);
+    if (!(state.inventory.signalMirror > 0)) { gameState.notify('Craft a shell-polished signal mirror first.', 'warning'); return { ok: false }; }
+    const sun = solarPosition(player.simClock, islandDay + 40, -12);
+    const sunDirection = { x: Math.sin(sun.azimuth) * Math.cos(sun.elevation), y: Math.sin(sun.elevation), z: Math.cos(sun.azimuth) * Math.cos(sun.elevation) };
+    const sight = { x: Math.sin(player.yaw) * Math.cos(player.pitch), y: Math.sin(player.pitch), z: -Math.cos(player.yaw) * Math.cos(player.pitch) };
+    const incoming = { x: -sunDirection.x, y: -sunDirection.y, z: -sunDirection.z };
+    const raw = { x: incoming.x - sight.x, y: incoming.y - sight.y, z: incoming.z - sight.z };
+    const length = Math.hypot(raw.x, raw.y, raw.z) || 1;
+    const normal = { x: raw.x / length, y: raw.y / length, z: raw.z / length };
+    const dot = incoming.x * normal.x + incoming.y * normal.y + incoming.z * normal.z;
+    const reflected = { x: incoming.x - 2 * dot * normal.x, y: incoming.y - 2 * dot * normal.y, z: incoming.z - 2 * dot * normal.z };
+    const aligned = mirrorAlignment(reflected, sight, 3);
+    const sunlight = daylightAt(player.simClock, islandDay + 40, -12) > 0.12;
+    const clear = weatherType !== 'storm' && weatherType !== 'squall';
+    if (!aligned || !sunlight || !clear) { gameState.notify('Mirror glint needs a sunlit, clear sky. Try again at dawn or midday.', 'warning'); return { ok: false }; }
+    gameState.patch({ signal: { ...state.signal, active: true, mirrorAligned: true }, goals: { ...state.goals, signal: true } });
+    gameState.notify('Mirror glint aimed toward the horizon.', 'success');
+    return attemptSignal('mirror');
+  }
+
+  async function sendMorse() {
+    try {
+      const { Capacitor, registerPlugin } = await import('@capacitor/core');
+      if (Capacitor.isNativePlatform()) {
+        const SignalBeacon = registerPlugin('SignalBeacon');
+        await SignalBeacon.flashSOS({ repeat: 1 });
+        gameState.notify('Native flashlight SOS sequence sent.', 'success');
+        return { ok: true, native: true };
+      }
+    } catch { /* Use the labelled browser simulation if the native plugin is unavailable. */ }
+    const sequence = morseSequence('SOS');
+    if (typeof navigator !== 'undefined') navigator.vibrate?.(sequence.map((step) => step.units * 180));
+    let index = 0;
+    const pulse = () => {
+      if (destroyed || index >= sequence.length) {
+        gameState.patch({ signal: { ...get(gameState).signal, flash: false } });
+        return;
+      }
+      const step = sequence[index++];
+      gameState.patch({ signal: { ...get(gameState).signal, flash: step.on } });
+      morseTimer = setTimeout(pulse, step.units * 180);
+    };
+    clearTimeout(morseTimer);
+    pulse();
+    gameState.notify(`Web SOS simulator · screen flash and vibration · ${Math.ceil(morseDuration('SOS', 180) / 1000)} s`, 'info');
+    return { ok: true, native: false };
+  }
+
+  function autoExplore() {
+    if (ghostActive) {
+      clearTimeout(ghostTimer);
+      ghostActive = false;
+      input.setTouchStick(0, 0);
+      gameState.notify('Auto-Explore Ghost stopped.', 'info');
+      return;
+    }
+    ghostActive = true;
+    gameState.notify('SIMULATOR ACTIVE — replaying a short movement route. Inventory is untouched.', 'info');
+    const route = [{ x: 0, y: 1, look: 0, duration: 1300 }, { x: 0.25, y: 1, look: 50, duration: 1100 }, { x: 0.6, y: 0.65, look: -30, duration: 1000 }, { x: 0, y: 0, look: 0, duration: 200 }];
+    let index = 0;
+    const play = () => {
+      if (!ghostActive || index >= route.length) { ghostActive = false; input.setTouchStick(0, 0); gameState.notify('Auto-Explore Ghost route complete.', 'success'); return; }
+      const step = route[index++];
+      if (step.look) input.setLookDelta(step.look, 0);
+      input.setTouchStick(step.x, step.y);
+      ghostTimer = setTimeout(play, step.duration);
+    };
+    play();
+  }
+
+  function setPreset(preset) {
+    if (!['calm', 'castaway', 'hardcore'].includes(preset)) return false;
+    settings.update((value) => ({ ...value, preset }));
+    const state = get(gameState);
+    const recovered = preset !== 'hardcore' && state.ending === 'death';
+    gameState.patch({ preset, ending: recovered ? null : state.ending, vitals: recovered ? { ...state.vitals, health: 100 } : state.vitals });
+    gameState.notify(`${preset === 'calm' ? 'Calm Shores' : preset === 'hardcore' ? 'Hardcore Pro Sim' : 'Castaway'} preset applied.`, 'success');
+    return true;
+  }
+
+  const controller = {
+    interact, use: useItem, craft: (recipeId, options) => craftRecipe(recipeId, options), build: buildStructure,
+    lightFire, feedFire, blow: blowEmbers, autoExplore, setPreset, launchRaft, rigRaft, boardRaft, disembarkRaft,
+    setSailTrim, setRudder, starFix, plotCourse, signal: raiseSignal, signalMirror: aimSignalMirror, sendMorse,
+    setTouchStick: input.setTouchStick, setLookDelta: input.setLookDelta, setAction: input.setAction,
+    zoom: (amount) => { cameraDistance = clamp(cameraDistance + Number(amount || 0), 4.4, 15); },
+    setCameraMode: (mode) => { player.firstPerson = mode === 'first'; },
+    getPlayer: () => ({ x: player.x, y: player.y, z: player.z, yaw: player.yaw, swimming: player.swimming }),
+    setWeather: (weather) => { if (['clear', 'trade', 'squall', 'storm'].includes(weather)) { weatherType = weather; gameState.patch({ weather }); } },
+    destroy: () => stop()
+  };
+  setGameController(controller);
+
+  function tick(dt) {
+    player.elapsed += dt;
+    player.simClock += dt / 60;
+    let crossedMidnight = false;
+    if (player.simClock >= 24) { player.simClock -= 24; islandDay += 1; crossedMidnight = true; }
+    currentTide = tideHeight(player.simClock) * 0.42;
+    if (crossedMidnight && islandDay !== lastWeatherDay) {
+      weatherType = updateWeather(0, islandDay, SEED);
+      lastWeatherDay = islandDay;
+      const state = get(gameState);
+      const elapsedDays = Math.max(1, islandDay - lastEcologyDay);
+      lastEcologyDay = islandDay;
+      gameState.patch({ weather: weatherType, ecology: simulateEcology(state.ecology, elapsedDays) });
+    }
+    const rescueWindow = Math.floor(player.simClock * 2);
+    if (rescueWindow !== lastRescueWindow) {
+      lastRescueWindow = rescueWindow;
+      const state = get(gameState);
+      if (state.signal?.active || state.fire?.lit || (state.inventory.signalBundle || 0) > 0) attemptSignal('scheduled-pass');
+    }
+    const controls = input.snapshot();
+    const look = input.consumeLook();
+    player.yaw -= look.x;
+    player.pitch = clamp(player.pitch - look.y, -0.58, 0.34);
+    const moving = Math.hypot(controls.moveX, controls.moveY) > 0.05;
+    const aboard = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    if (aboard) {
+      if (Math.abs(controls.moveX) > 0.12) raftRuntime.rudder = controls.moveX;
+      const beforeX = raftRuntime.x;
+      const beforeZ = raftRuntime.z;
+      const forcing = weatherForcing(weatherType);
+      raftRuntime = stepRaft(raftRuntime, dt, {
+        time: player.elapsed, wind: { x: forcing.wind * 0.86, z: forcing.wind * 0.34 },
+        weather: weatherType, current: currentAt(raftRuntime.x, raftRuntime.z, player.simClock), seaLevel: currentTide,
+        sailArea: raftRuntime.seaworthy ? 10.5 : 0, trim: raftRuntime.sailTrim, rudder: raftRuntime.rudder
+      });
+      raftTravelDistance += Math.hypot(raftRuntime.x - beforeX, raftRuntime.z - beforeZ);
+      player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
+      player.yaw = raftRuntime.yaw - Math.PI; player.vx = raftRuntime.vx; player.vz = raftRuntime.vz;
+      player.swimming = false; player.diving = false; player.grounded = false;
+      player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
+      if (raftVisual) { raftVisual.position.set(raftRuntime.x, raftRuntime.y, raftRuntime.z); raftVisual.rotation.set(raftRuntime.roll, raftRuntime.yaw, raftRuntime.pitch, 'YXZ'); }
+      if (raftTravelDistance >= 5500 && get(gameState).ending !== 'voyage') {
+        const state = get(gameState);
+        gameState.patch({ ending: 'voyage', goals: { ...state.goals, voyage: true }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'voyage', text: 'The raft reached harbor lights after a 5.5 km open-water crossing.', at: Date.now() }] } });
+        gameState.notify('Harbor lights. You made the open-water crossing.', 'success');
+      }
+    } else {
+      if (raftRuntime) {
+        raftRuntime = stepRaft(raftRuntime, dt, { time: player.elapsed, wind: { x: 0, z: 0 }, weather: weatherType, current: { x: 0, z: 0 }, seaLevel: currentTide, sailArea: 0, trim: raftRuntime.sailTrim, rudder: 0 });
+        if (raftVisual) { raftVisual.position.set(raftRuntime.x, raftRuntime.y, raftRuntime.z); raftVisual.rotation.set(raftRuntime.roll, raftRuntime.yaw, raftRuntime.pitch, 'YXZ'); }
+      }
+      const forwardX = Math.sin(player.yaw);
+      const forwardZ = -Math.cos(player.yaw);
+      const rightX = Math.cos(player.yaw);
+      const rightZ = Math.sin(player.yaw);
+      let moveX = forwardX * controls.moveY + rightX * controls.moveX;
+      let moveZ = forwardZ * controls.moveY + rightZ * controls.moveX;
+      const length = Math.hypot(moveX, moveZ);
+      if (length > 1) { moveX /= length; moveZ /= length; }
+      const ground = islandHeightAt(player.x, player.z, SEED);
+      const surface = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+      const swimming = player.swimming ? ground < surface.height + 0.26 : ground < surface.height - 0.08;
+      player.swimming = swimming;
+      const speed = playerMoveSpeed({ swimming, diving: swimming && controls.crouch, sprinting: controls.sprint, crouching: controls.crouch });
+      const response = swimming ? 2.2 : moving ? 10 : 7;
+      player.vx = lerp(player.vx, moveX * speed, clamp(dt * response, 0, 1));
+      player.vz = lerp(player.vz, moveZ * speed, clamp(dt * response, 0, 1));
+      player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
+      player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
+      const height = islandHeightAt(player.x, player.z, SEED);
+      const oceanAtPlayer = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+      const landed = height > oceanAtPlayer.height + 0.15 ? height : oceanAtPlayer.height - 0.56;
+      if (player.swimming) {
+        player.diving = controls.crouch;
+        player.vy = lerp(player.vy, 0, dt * 2.2);
+        if (controls.jump) player.vy = Math.min(player.vy + 8.5 * dt, 3.8);
+        player.y += player.vy * dt;
+        player.y = lerp(player.y, player.diving ? oceanAtPlayer.height - 3.6 : oceanAtPlayer.height - 0.42, dt * 1.3);
+        player.y = clamp(player.y, -6.5, oceanAtPlayer.height + 0.2);
+        player.oxygen = player.diving ? Math.max(0, player.oxygen - dt) : Math.min(45, player.oxygen + dt * 1.8);
+        player.grounded = false;
+      } else {
+        player.diving = false;
+        player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
+        if (controls.jump && player.grounded) { player.vy = 6.5; player.grounded = false; }
+        if (!player.grounded) { player.vy -= 18 * dt; player.y += player.vy * dt; }
+        if (player.y <= landed) { player.y = landed; player.vy = 0; player.grounded = true; }
+      }
+    }
+    player.stepPhase += moving ? dt * (controls.sprint ? 12 : 7) : dt * 1.4;
+    actor.position.set(player.x, player.y + (moving && player.grounded ? Math.sin(player.stepPhase) * 0.05 : 0), player.z);
+    actor.rotation.y = player.yaw;
+    actor.visible = !player.firstPerson && !characterReady;
+    if (characterReady && characterAnimator) {
+      animatedActor.position.set(player.x, player.y, player.z);
+      animatedActor.visible = !player.firstPerson;
+      visualYaw = smoothAngle(visualYaw, Math.PI - player.yaw, 1 - Math.exp(-dt * 12));
+      animatedActor.rotation.y = visualYaw;
+      if (activeGesture && player.elapsed >= activeGesture.until) activeGesture = null;
+      const motionSpeed = aboard ? 0 : Math.hypot(player.vx, player.vz);
+      const motion = activeGesture
+        ? { clip: activeGesture.clip, timeScale: 1, loop: false }
+        : selectHumanMotion({ speed: motionSpeed, sprinting: !player.swimming && controls.sprint && moving, grounded: player.grounded || aboard, swimming: player.swimming });
+      characterAnimator.transition(motion, activeGesture ? 0.12 : 0.2);
+      characterAnimator.update(dt);
+    }
+    water.position.set(player.x, currentTide, player.z);
+    water.material.uniforms.uSeaLevel.value = currentTide;
+    player.fireElapsed += dt;
+    player.vitalsElapsed += dt;
+    player.publishElapsed += dt;
+    if (player.fireElapsed >= 1) {
+      const elapsed = player.fireElapsed;
+      player.fireElapsed = 0;
+      const state = get(gameState);
+      if (state.fire?.lit) {
+        const force = weatherForcing(weatherType);
+        const fire = updateFire(state.fire, elapsed, { wind: force.wind, rain: force.rain, sheltered: state.fire.sheltered });
+        gameState.patch({ fire });
+        if (!fire.lit) gameState.notify('The fire went out. Find dry fuel and relight it.', 'warning');
+      }
+    }
+    if (player.vitalsElapsed >= 4) {
+      const elapsed = player.vitalsElapsed;
+      player.vitalsElapsed = 0;
+      let survivedNight = false;
+      let died = false;
+      gameState.update((state) => {
+        const preset = state.preset || 'castaway';
+        const activity = controls.sprint && moving ? 'sprint' : player.swimming ? 'swim' : moving ? 'walk' : 'rest';
+        const vitals = advanceVitals(state.vitals, elapsed, { activity, preset, sprintFraction: controls.sprint ? 1 : 0, temperature: weatherType === 'storm' || weatherType === 'squall' ? 24 : 29 });
+        const fire = state.fire || { lit: false };
+        const bodyTemp = preset === 'hardcore' ? updateBodyTemperature(player.bodyTemp, { airTemp: weatherType === 'storm' ? 18 : 26, wind: weatherForcing(weatherType).wind, wet: player.swimming, metabolicWatts: activity === 'sprint' ? 260 : activity === 'rest' ? 90 : 160, fireHeat: fire.lit ? 42 : 0, shelterHeat: fire.sheltered && fire.lit ? 17 : 0, dt: elapsed }) : 36.8;
+        player.bodyTemp = bodyTemp;
+        const firstNight = islandDay > 1 && vitals.health > 0;
+        survivedNight = firstNight && !state.goals.firstNight;
+        died = preset === 'hardcore' && vitals.health <= 0 && state.ending !== 'death';
+        return { ...state, day: islandDay, clock: player.simClock, vitals, goals: { ...state.goals, firstNight: state.goals.firstNight || firstNight }, ending: died ? 'death' : state.ending, player: { ...state.player, x: player.x, y: player.y, z: player.z, heading: ((player.yaw * 180 / Math.PI) % 360 + 360) % 360, swimming: player.swimming, diving: player.diving, grounded: player.grounded, oxygen: player.oxygen, bodyTemp } };
+      });
+      if (survivedNight) gameState.notify('First night survived. The island is yours to explore.', 'success');
+      if (died) gameState.notify('Hardcore run ended. Export the journal before starting a new island.', 'warning');
+    }
+    const halfHour = Math.floor(player.simClock * 2);
+    if (halfHour !== lastRescueWindow) {
+      lastRescueWindow = halfHour;
+      const state = get(gameState);
+      if (state.signal?.active || state.fire?.lit || state.inventory.signalBundle > 0) attemptSignal('scheduled-pass');
+    }
+    if (player.publishElapsed >= 0.5) {
+      player.publishElapsed = 0;
+      const heading = ((player.yaw * 180 / Math.PI) % 360 + 360) % 360;
+      gameState.patchPlayer({ x: player.x, y: player.y, z: player.z, heading, swimming: player.swimming, diving: player.diving, grounded: player.grounded, oxygen: player.oxygen, bodyTemp: player.bodyTemp });
+      gameState.patch({ day: islandDay, clock: player.simClock, sceneTime: player.elapsed, tide: currentTide, weather: weatherType });
+      if (raftRuntime) {
+        gameState.patch({ raft: { ...get(gameState).raft, x: raftRuntime.x, y: raftRuntime.y, z: raftRuntime.z, speed: raftRuntime.speed, distance: raftTravelDistance, heading: ((raftRuntime.yaw - Math.PI) * 180 / Math.PI % 360 + 360) % 360, hull: raftRuntime.hull, aboard: Boolean(raftRuntime.aboard), sailTrim: raftRuntime.sailTrim } });
+      }
+      discoverNearby();
+      updateActionHint();
+    }
+  }
+
+  function render(_alpha, delta) {
+    const lighting = skyLighting(player.simClock, islandDay + 40, -12);
+    const horizontal = Math.cos(lighting.sun.elevation);
+    sky.sun.position.set(Math.sin(lighting.sun.azimuth) * horizontal * 420, Math.sin(lighting.sun.elevation) * 420, Math.cos(lighting.sun.azimuth) * horizontal * 420);
+    sky.sun.intensity = lighting.sunIntensity;
+    sky.sun.color.set(lighting.twilight > 0.35 ? '#ffd1a1' : '#fff4dc');
+    sky.hemisphere.intensity = lighting.ambient;
+    sky.disc.visible = lighting.sun.elevation > -0.02;
+    scene.fog.color.set(lighting.fogColor);
+    scene.background.set(lighting.skyHorizon);
+    water.material.uniforms.uTime.value = player.elapsed;
+    water.material.uniforms.uWaveScale.value = weatherForcing(weatherType).waveScale;
+    water.material.uniforms.uSunDirection.value.copy(sky.sun.position).normalize();
+    water.material.uniforms.uDaylight.value = lighting.daylight;
+    updateClouds(clouds, delta);
+    updateFoliage(foliage, player.elapsed, weatherForcing(weatherType).wind);
+    for (const bird of gulls) {
+      const data = bird.userData;
+      data.angle += delta * data.speed;
+      bird.position.set(Math.cos(data.angle) * data.radius, 34 + Math.sin(player.elapsed * 1.4 + data.phase) * 2.2, Math.sin(data.angle) * data.radius);
+      bird.rotation.y = -data.angle + Math.PI / 2;
+      bird.rotation.z = Math.sin(player.elapsed * 3 + data.phase) * 0.14;
+    }
+    wreck.rotation.z = Math.sin(player.elapsed * 0.8) * 0.018;
+    if (fireGroup) {
+      const fire = get(gameState).fire;
+      const flicker = Math.sin(player.elapsed * 14.5) * 0.12 + Math.sin(player.elapsed * 8.1) * 0.08;
+      fireGroup.visible = Boolean(fire?.lit || (fire?.embers || 0) > 0.03);
+      fireGroup.userData.flame.scale.set(0.9 + flicker, 0.78 + Math.abs(flicker) * 1.6, 0.9 + flicker);
+      fireGroup.userData.flame.material.opacity = fire?.lit ? 0.68 + Math.abs(flicker) : 0.16;
+      fireGroup.userData.light.intensity = fire?.lit ? 1.4 + Math.abs(flicker) * 5 : 0.25;
+    }
+    const yaw = player.yaw;
+    const pitch = player.pitch;
+    if (player.firstPerson) {
+      target.set(player.x, player.y + 1.57, player.z);
+      cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * 0.06, player.y + 1.57 + Math.sin(pitch), player.z + Math.cos(yaw) * Math.cos(pitch) * 0.06);
+      camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * 18));
+      camera.lookAt(target.x + Math.sin(yaw) * 12, target.y + Math.sin(pitch) * 9, target.z - Math.cos(yaw) * 12);
+    } else {
+      target.set(player.x, player.y + 1.28, player.z);
+      cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * cameraDistance, player.y + 2.1 + Math.sin(pitch) * cameraDistance, player.z + Math.cos(yaw) * Math.cos(pitch) * cameraDistance);
+      camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * 6.5));
+      cameraLook.lerp(target, 1 - Math.exp(-delta * 8));
+      camera.lookAt(cameraLook);
+    }
+    camera.fov = lerp(camera.fov, player.swimming ? 64 : 59, 1 - Math.exp(-delta * 2));
+    camera.updateProjectionMatrix();
+    sky.sky.position.copy(camera.position);
+    sky.disc.position.copy(sky.sun.position).normalize().multiplyScalar(500).add(camera.position);
+    water.position.set(player.x, currentTide, player.z);
+    water.material.uniforms.uCameraPosition.value.copy(camera.position);
+    renderer.info.reset();
+    postFx.render(scene, camera, selectedTheme);
+  }
+
+  function resize() {
+    const width = Math.max(1, canvas.clientWidth || window.innerWidth);
+    const height = Math.max(1, canvas.clientHeight || window.innerHeight);
+    renderer.setSize(width, height, false);
+    postFx.setSize(width, height, basePixelRatio * renderScaleForQuality(qualityGovernor.quality));
+    camera.aspect = width / height;
+    camera.updateProjectionMatrix();
+  }
+  if ('ResizeObserver' in window) {
+    resizeObserver = new ResizeObserver(resize);
+    resizeObserver.observe(canvas);
+  } else window.addEventListener('resize', resize);
+  resize();
+  const loop = createFixedLoop({
+    update: tick,
+    render,
+    onStats: (stats) => {
+      const currentQuality = qualityGovernor.sample(stats.frameTime, 1);
+      onStats({ ...stats, quality: currentQuality, drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, heap: performance.memory?.usedJSHeapSize ?? null });
+    }
+  });
+  loop.start();
+  const readyState = get(gameState);
+  gameState.patch({ gameReady: true, day: islandDay, clock: player.simClock, weather: weatherType, player: { ...readyState.player, x: player.x, y: player.y, z: player.z, heading: ((player.yaw * 180 / Math.PI) % 360 + 360) % 360, swimming: player.swimming, diving: player.diving, grounded: player.grounded, oxygen: player.oxygen, bodyTemp: player.bodyTemp } });
+
+  function stop() {
+    if (destroyed) return;
+    destroyed = true;
+    loop.stop();
+    clearTimeout(ghostTimer);
+    clearTimeout(morseTimer);
+    input.destroy();
+    unsubscribeTheme();
+    resizeObserver?.disconnect();
+    window.removeEventListener('resize', resize);
+    setGameController(null);
+    gameState.patch({ gameReady: false });
+    characterAnimator?.mixer.stopAllAction();
+    postFx.dispose();
+    disposeSceneResources(scene);
+    renderer.dispose();
+  }
+
+  return { renderer, scene, camera, controller, destroy: stop };
+}

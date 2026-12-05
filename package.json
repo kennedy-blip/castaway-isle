@@ -1,0 +1,41 @@
+{
+  "name": "castaway-isle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "imports": {
+    "#lib/*": "./src/lib/*",
+    "#engines/*": "./src/lib/engines/*",
+    "#stores/*": "./src/lib/stores/*",
+    "#db/*": "./src/lib/db/*"
+  },
+  "engines": {
+    "node": ">=22.17.0"
+  },
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "build:capacitor": "BUILD_TARGET=capacitor vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "manifest:lang": "node scripts/generate-lang-manifest.js",
+    "test:engines": "node --test"
+  },
+  "dependencies": {
+    "@capacitor/core": "^8.6.3",
+    "qrcode": "^1.5.4",
+    "three": "^0.178.0"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/cli": "^8.6.3",
+    "@sveltejs/adapter-static": "^4.0.1",
+    "@sveltejs/adapter-vercel": "^7.0.5",
+    "@sveltejs/kit": "^3.5.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "svelte": "^5.60.2",
+    "vite": "^8.4.1"
+  },
+  "overrides": {
+    "tar": "^8.1.2"
+  }
+}
