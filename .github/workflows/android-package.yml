@@ -30,6 +30,20 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build Capacitor web bundle
+        shell: bash
+        run: |
+          set +e
+          npm run build:capacitor 2>&1 | tee /tmp/castaway-capacitor-build.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            detail="$(tail -c 1600 /tmp/castaway-capacitor-build.log | tr '\r\n' '  ' | sed 's/%/%25/g;s/::/%3A%3A/g')"
+            echo "::error title=Capacitor build failed::$detail"
+            exit "$status"
+          fi
       - name: Set up Java
         uses: actions/setup-java@v6.3.0
         with:
@@ -40,10 +54,6 @@ jobs:
         with:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
-      - name: Install dependencies
-        run: npm ci
-      - name: Build Capacitor web bundle
-        run: npm run build:capacitor
       - name: Synchronize Capacitor Android assets
         run: npx cap sync android
       - name: Build installable debug APK for CI and preview testing
