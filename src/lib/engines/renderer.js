@@ -22,6 +22,7 @@ import { createPostProcessor, createQualityGovernor, renderScaleForQuality } fro
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
 import { createHumanAnimator } from './humanAnimation.js';
+import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
 import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
 import { attemptRescueDetection, canSeeSOSLetters, mirrorAlignment } from './signalSystem.js';
 import { morseDuration, morseSequence } from './morse.js';
@@ -252,9 +253,9 @@ function addFoliage(scene, seed) {
   grassGeometry.computeVertexNormals();
   const grassMaterial = new THREE.MeshStandardMaterial({ color: '#788d52', roughness: 1, side: THREE.DoubleSide });
   grassMaterial.onBeforeCompile = (shader) => {
-    shader.uniforms.uGrassTime = { value: 0 };
-    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nuniform float uGrassTime;');
-    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n#ifdef USE_INSTANCING\n  float windPhase = uGrassTime * 1.4 + instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.09;\n  transformed.x += sin(windPhase) * max(0.0, transformed.y) * 0.11;\n  transformed.z += cos(windPhase * 0.82) * max(0.0, transformed.y) * 0.06;\n#endif`);
+    shader.uniforms[GRASS_WIND_UNIFORM] = { value: 0 };
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nuniform float ${GRASS_WIND_UNIFORM};`);
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\n#ifdef USE_INSTANCING\n  float windPhase = ${GRASS_WIND_UNIFORM} * 1.4 + instanceMatrix[3].x * 0.11 + instanceMatrix[3].z * 0.09;\n  transformed.x += sin(windPhase) * max(0.0, transformed.y) * 0.11;\n  transformed.z += cos(windPhase * 0.82) * max(0.0, transformed.y) * 0.06;\n#endif`);
     grassMaterial.userData.windShader = shader;
   };
   grassMaterial.customProgramCacheKey = () => 'castaway-instanced-grass-wind-v1';
@@ -341,7 +342,7 @@ function updateFoliage(foliage, elapsed, windSpeed) {
   foliage.trunks.instanceMatrix.needsUpdate = true;
   foliage.fronds.instanceMatrix.needsUpdate = true;
   const grassShader = foliage.grass.material.userData.windShader;
-  if (grassShader) grassShader.uniforms.uWindTime.value = elapsed;
+  setGrassWindTime(grassShader, elapsed);
 }
 
 
