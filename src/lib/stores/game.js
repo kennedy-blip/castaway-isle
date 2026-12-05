@@ -33,6 +33,7 @@ const initialState = {
   signal: { active: false, mirrorAligned: false, lastWindow: -1, attempts: 0, flash: false, lastDetection: null },
   ecology: { fish: 180, crab: 86, boar: 28, bird: 72, shark: 8, plants: 0.75, day: 1 },
   discovered: [],
+  metSettlers: [],
   journal: { notes: '', entries: [], screenshots: [] },
   goals: { fire: false, water: false, shelter: false, firstNight: false, landmarks: 0, signal: false, voyage: false },
   activeModule: null,

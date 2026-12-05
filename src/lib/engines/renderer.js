@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { get } from 'svelte/store';
-import { createTerrain } from './terrain.js';
+import { createTerrain, terrainSurfaceHeightAt } from './terrain.js';
 import { islandHeightAt, islandBiomeAt } from './noise.js';
 import { createFixedLoop } from './gameLoop.js';
 import { createInputRouter } from './inputRouter.js';
@@ -22,6 +22,10 @@ import { createPostProcessor, createQualityGovernor, renderScaleForQuality } fro
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
 import { stepGroundMotion } from './groundMotion.js';
+import { terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
+import { createSettlerSimulation } from './settlers.js';
+import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
+import { createClanCamps, updateClanCamps } from './clanCamps.js';
 import { createHumanAnimator } from './humanAnimation.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
 import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
@@ -631,13 +635,13 @@ function createFireVisual() {
   return group;
 }
 
-function findWater(x, z, time, seaLevel, weather) {
+function findWater(x, z, time, seaLevel, weather, heightAt = (px, pz) => islandHeightAt(px, pz, SEED)) {
   for (let radius = 0.75; radius <= 28; radius += 0.65) {
     for (let index = 0; index < 24; index += 1) {
       const angle = index / 24 * TAU;
       const px = x + Math.cos(angle) * radius;
       const pz = z + Math.sin(angle) * radius;
-      const ground = islandHeightAt(px, pz, SEED);
+      const ground = heightAt(px, pz);
       const surface = sampleOceanSurface(px, pz, time, { weather, seaLevel });
       if (ground < surface.height + 0.2) return { x: px, y: surface.height + 0.12, z: pz };
     }
@@ -648,9 +652,11 @@ function findWater(x, z, time, seaLevel, weather) {
 function disposeSceneResources(root) {
   const geometries = new Set();
   const materials = new Set();
+  const skeletons = new Set();
   const textures = new Set();
   root?.traverse?.((object) => {
     if (object.geometry) geometries.add(object.geometry);
+    if (object.isSkinnedMesh && object.skeleton) skeletons.add(object.skeleton);
     for (const material of (Array.isArray(object.material) ? object.material : [object.material])) {
       if (!material) continue;
       materials.add(material);
@@ -660,6 +666,7 @@ function disposeSceneResources(root) {
   for (const texture of textures) texture.dispose();
   for (const material of materials) material.dispose();
   for (const geometry of geometries) geometry.dispose();
+  for (const skeleton of skeletons) skeleton.dispose();
 }
 
 function smoothAngle(current, target, amount) {
@@ -696,6 +703,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const camera = new THREE.PerspectiveCamera(59, 1, 0.1, 1800);
   const world = createTerrain(SEED);
   scene.add(world);
+  const terrainHeight = (x, z) => terrainSurfaceHeightAt(world.geometry, x, z);
+  const settlerSimulation = createSettlerSimulation({ seed: SEED, heightAt: terrainHeight });
+  const clanCamps = createClanCamps(scene, terrainHeight);
   const sky = makeSky(scene);
   const water = createOcean(scene);
   const foliage = addFoliage(scene, SEED);
@@ -709,6 +719,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   scene.add(animatedActor);
   let characterAnimator = null;
   let characterReady = false;
+  let settlerActors = [];
   let activeGesture = null;
   let destroyed = false;
   const initialYaw = (savedPlayer.heading || 0) * Math.PI / 180;
@@ -716,15 +727,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   new GLTFLoader().load('/models/castaway-human.glb', (gltf) => {
     if (destroyed) { disposeSceneResources(gltf.scene); return; }
     const rig = gltf.scene;
-    const accessoryPattern = /axe|shield|mug|barbarian[_ ](?:hat|cape)/i;
-    rig.traverse((object) => {
-      if (object.isMesh) {
-        if (accessoryPattern.test(object.name)) object.visible = false;
-        object.castShadow = true;
-        object.receiveShadow = true;
-        if (object.isSkinnedMesh) object.frustumCulled = false;
-      }
-    });
+    preparePlayerHumanRig(rig);
     const bounds = new THREE.Box3();
     rig.updateMatrixWorld(true);
     rig.traverse((object) => { if (object.isMesh && object.visible) bounds.expandByObject(object); });
@@ -744,7 +747,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     characterReady = true;
     animatedActor.visible = !player.firstPerson;
     actor.visible = false;
-    console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips');
+    settlerActors = createSettlerActors(scene, rig, clips, settlerSimulation.settlers);
+    console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips ·', settlerActors.length, 'island settlers');
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
   });
@@ -766,7 +770,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let islandDay = Math.max(1, savedState.day || 1);
   let player = {
     x: Number.isFinite(savedPlayer.x) ? savedPlayer.x : 0,
-    y: Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1) ? savedPlayer.y : islandHeightAt(0, 235, SEED),
+    y: Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1) ? savedPlayer.y : terrainHeight(0, 235),
     z: Number.isFinite(savedPlayer.z) && (savedPlayer.z !== 235 || islandDay > 1) ? savedPlayer.z : 235,
     vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
     grounded: savedPlayer.grounded !== false, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
@@ -826,22 +830,72 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     return { node: nearest, distance };
   }
 
+  function nearestSettler(within = Infinity) {
+    if (!characterReady || settlerActors.length === 0) return null;
+    return settlerSimulation.nearest(player.x, player.z, within);
+  }
+
   function playHumanGesture(clip) {
     const duration = characterAnimator?.duration(clip) || 0.8;
     activeGesture = { clip, until: player.elapsed + duration };
     characterAnimator?.transition({ clip, timeScale: 1, loop: false, restart: true }, 0.12);
   }
 
+  function updateSettlers(dt) {
+    settlerSimulation.update(dt, currentTide);
+    for (const actor of settlerActors) {
+      const settler = actor.state;
+      const distance = Math.hypot(settler.x - player.x, settler.z - player.z);
+      actor.group.position.set(settler.x, settler.y, settler.z);
+      actor.group.visible = distance < 118;
+      if (!actor.group.visible) continue;
+      actor.visualYaw = smoothAngle(actor.visualYaw ?? actor.group.rotation.y, Math.PI - settler.heading, 1 - Math.exp(-dt * 8));
+      actor.group.rotation.y = actor.visualYaw;
+      if (actor.badge) actor.badge.visible = distance < 20;
+      setSettlerShadow(actor, distance < 38);
+      actor.animator.transition({
+        clip: settler.moving ? 'Walking_A' : 'Idle',
+        timeScale: settler.moving ? Math.max(0.72, Math.min(1.12, settler.travelSpeed / 1.25)) : 1,
+        loop: true
+      }, 0.28);
+      actor.animator.update(dt);
+    }
+  }
+
   function updateActionHint() {
     const near = nearestResource();
-    let action = { label: 'Gather', icon: '✦', kind: 'gather', enabled: near.distance < 4.2 };
+    const nearbySettler = nearestSettler(4.6);
+    let action = { label: 'Gather', icon: '✦', kind: 'gather', enabled: near.distance < 4.6 };
     if (player.swimming) action = { label: 'Swim', icon: '↗', kind: 'swim', enabled: true };
-    if (near.node && near.distance < 4.2) {
+    if (near.node && near.distance < 4.6) {
       const labels = { stick: 'Pick up stick', stone: 'Gather stone', coconut: 'Take coconut', fiber: 'Gather fiber', palmLeaf: 'Gather palm leaf', clay: 'Collect clay', flint: 'Pick up flint', bamboo: 'Gather bamboo', shell: 'Collect shell', driftwood: 'Collect driftwood', resin: 'Gather resin' };
       const icons = { stick: '⌁', stone: '◈', coconut: '◉', fiber: '❋', palmLeaf: '❋', clay: '◌', flint: '◆', bamboo: '↟', shell: '◍', driftwood: '⌁', resin: '◉' };
       action = { label: labels[near.node.userData.resource], icon: icons[near.node.userData.resource], kind: 'gather', enabled: true };
     }
+    if (nearbySettler && nearbySettler.distance < 4.6 && (!near.node || nearbySettler.distance < near.distance)) {
+      const speaker = nearbySettler.settler;
+      action = { label: `Talk to ${speaker.name.split(' ').at(-1)}`, icon: speaker.clan.badge, kind: 'talk', enabled: true };
+    }
     gameState.update((state) => ({ ...state, activeAction: action }));
+  }
+
+  function talkToSettler(settler) {
+    const known = get(gameState).metSettlers || [];
+    const firstMeeting = !known.includes(settler.id);
+    gameState.update((state) => {
+      const metSettlers = state.metSettlers || [];
+      const entries = state.journal?.entries || [];
+      const meeting = firstMeeting
+        ? [{ day: islandDay, type: 'meeting', settler: settler.id, text: `Met ${settler.name}, ${settler.title.toLowerCase()} of the ${settler.clan.name} at ${settler.clan.homeName}. ${settler.clan.lore}`, at: Date.now() }]
+        : [];
+      return {
+        ...state,
+        metSettlers: firstMeeting ? [...new Set([...metSettlers, settler.id])] : metSettlers,
+        journal: { ...(state.journal || {}), entries: [...entries, ...meeting] }
+      };
+    });
+    playHumanGesture('Interact');
+    gameState.notify(`${settler.name} · ${settler.clan.name}: “${settler.greeting}”`, 'info');
   }
 
   function interact() {
@@ -849,6 +903,11 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (voyage?.aboard) return disembarkRaft();
     if (voyage?.launched && Math.hypot(voyage.x - player.x, voyage.z - player.z) < 7.5) return boardRaft();
     const near = nearestResource();
+    const nearbySettler = nearestSettler(4.6);
+    if (nearbySettler && (!near.node || nearbySettler.distance < near.distance)) {
+      talkToSettler(nearbySettler.settler);
+      return;
+    }
     if (near.node && near.distance < 4.6) {
       const type = near.node.userData.resource;
       near.node.visible = false;
@@ -863,7 +922,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       gameState.notify(`${type === 'palmLeaf' ? 'Palm leaf' : type[0].toUpperCase() + type.slice(1)} gathered`, 'success');
       return;
     }
-    gameState.notify('Nothing within reach. Move closer to a resource or raft.', 'info');
+    gameState.notify('Nothing within reach. Move closer to a resource, settler, or raft.', 'info');
   }
 
   function discoverNearby() {
@@ -926,7 +985,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (!inventory.tinder || !inventory.stick) { gameState.notify('You need dry tinder and a stick for kindling.', 'warning'); return { ok: false }; }
     const x = player.x + Math.sin(player.yaw) * 2.3;
     const z = player.z - Math.cos(player.yaw) * 2.3;
-    const y = islandHeightAt(x, z, SEED);
+    const y = terrainHeight(x, z);
     if (y < currentTide + 0.8) { gameState.notify('Find a dry patch of ground before lighting a fire.', 'warning'); return { ok: false }; }
     const sunlight = Math.max(0, Math.sin(((player.simClock - 6) / 24) * TAU));
     const result = igniteFire(state.fire, method, { hasTinder: true, hasKindling: true, hasFuel: true, sunlight });
@@ -965,8 +1024,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if ((type === 'raftFrame' || type === 'raft') && state.raft?.built) { gameState.notify('A raft frame is already in this island save.', 'warning'); return { ok: false }; }
     const x = player.x + Math.sin(player.yaw) * 3.6;
     const z = player.z - Math.cos(player.yaw) * 3.6;
-    const y = islandHeightAt(x, z, SEED);
-    const slope = Math.max(Math.abs(islandHeightAt(x + 1, z, SEED) - y), Math.abs(islandHeightAt(x - 1, z, SEED) - y), Math.abs(islandHeightAt(x, z + 1, SEED) - y), Math.abs(islandHeightAt(x, z - 1, SEED) - y));
+    const y = terrainHeight(x, z);
+    const slope = Math.max(Math.abs(terrainHeight(x + 1, z) - y), Math.abs(terrainHeight(x - 1, z) - y), Math.abs(terrainHeight(x, z + 1) - y), Math.abs(terrainHeight(x, z - 1) - y));
     const site = validateBuildSite({ x, z, height: y, waterLevel: state.tide, slope: slope / 1.4, existing: state.built });
     if (!site.valid) { gameState.notify(site.reason, 'warning'); return { ok: false, reason: site.reason }; }
     const placed = placeBuild(type, { x, y, z, rotation: player.yaw });
@@ -996,7 +1055,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const state = get(gameState);
     if (!state.raft?.built || !raftVisual) { gameState.notify('Craft and place a raft frame before launching.', 'warning'); return { ok: false }; }
     if (state.raft.launched) { gameState.notify('The raft is already in the water.', 'info'); return { ok: false }; }
-    const waterPoint = findWater(state.raft.x, state.raft.z, player.elapsed, currentTide, weatherType);
+    const waterPoint = findWater(state.raft.x, state.raft.z, player.elapsed, currentTide, weatherType, terrainHeight);
     if (!waterPoint) { gameState.notify('Move the raft frame closer to a shoreline, then try again.', 'warning'); return { ok: false }; }
     const yaw = player.yaw + Math.PI;
     raftRuntime = { ...createRaftState({ ...waterPoint, yaw }), seaworthy: false, sailTrim: state.raft.sailTrim ?? 0.5, rudder: 0, hull: state.raft.hull ?? 100, aboard: false };
@@ -1043,7 +1102,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         const angle = index / 16 * TAU;
         const x = raftRuntime.x + Math.cos(angle) * radius;
         const z = raftRuntime.z + Math.sin(angle) * radius;
-        const y = islandHeightAt(x, z, SEED);
+        const y = terrainHeight(x, z);
         if (y > currentTide + 0.8) { landing = { x, y, z }; break; }
       }
     }
@@ -1272,7 +1331,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       let moveZ = forwardZ * controls.moveY + rightZ * controls.moveX;
       const length = Math.hypot(moveX, moveZ);
       if (length > 1) { moveX /= length; moveZ /= length; }
-      const ground = islandHeightAt(player.x, player.z, SEED);
+      const ground = terrainHeight(player.x, player.z);
       const surface = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
       const swimming = player.swimming ? ground < surface.height + 0.26 : ground < surface.height - 0.08;
       player.swimming = swimming;
@@ -1282,7 +1341,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       player.vz = lerp(player.vz, moveZ * speed, clamp(dt * response, 0, 1));
       player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
       player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
-      const height = islandHeightAt(player.x, player.z, SEED);
+      const height = terrainHeight(player.x, player.z);
       const oceanAtPlayer = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
       const landed = height > oceanAtPlayer.height + 0.15 ? height : oceanAtPlayer.height - 0.56;
       if (player.swimming) {
@@ -1303,6 +1362,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         player.grounded = groundMotion.grounded;
       }
     }
+    updateSettlers(dt);
     player.stepPhase += moving ? dt * (controls.sprint ? 12 : 7) : dt * 1.4;
     actor.position.set(player.x, player.y + (moving && player.grounded ? Math.sin(player.stepPhase) * 0.05 : 0), player.z);
     actor.rotation.y = player.yaw;
@@ -1375,6 +1435,16 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     }
   }
 
+  function moveCameraSafely(smoothing, delta, clearance) {
+    const desired = terrainSafeCameraPosition(target, cameraPosition, terrainHeight, { clearance });
+    cameraPosition.set(desired.x, desired.y, desired.z);
+    camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * smoothing));
+    const safePath = terrainSafeCameraPosition(target, camera.position, terrainHeight, { clearance });
+    camera.position.set(safePath.x, safePath.y, safePath.z);
+    const safeFloor = keepCameraAboveGround(camera.position, terrainHeight, clearance);
+    camera.position.set(safeFloor.x, safeFloor.y, safeFloor.z);
+  }
+
   function render(_alpha, delta) {
     const lighting = skyLighting(player.simClock, islandDay + 40, -12);
     const horizontal = Math.cos(lighting.sun.elevation);
@@ -1390,7 +1460,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     water.material.uniforms.uSunDirection.value.copy(sky.sun.position).normalize();
     water.material.uniforms.uDaylight.value = lighting.daylight;
     updateClouds(clouds, delta);
-    updateFoliage(foliage, player.elapsed, weatherForcing(weatherType).wind);
+    const wind = weatherForcing(weatherType).wind;
+    updateFoliage(foliage, player.elapsed, wind);
+    updateClanCamps(clanCamps, player.elapsed, wind);
     for (const bird of gulls) {
       const data = bird.userData;
       data.angle += delta * data.speed;
@@ -1412,12 +1484,12 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (player.firstPerson) {
       target.set(player.x, player.y + 1.57, player.z);
       cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * 0.06, player.y + 1.57 + Math.sin(pitch), player.z + Math.cos(yaw) * Math.cos(pitch) * 0.06);
-      camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * 18));
+      moveCameraSafely(18, delta, 0.48);
       camera.lookAt(target.x + Math.sin(yaw) * 12, target.y + Math.sin(pitch) * 9, target.z - Math.cos(yaw) * 12);
     } else {
       target.set(player.x, player.y + 1.28, player.z);
       cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * cameraDistance, player.y + 2.1 + Math.sin(pitch) * cameraDistance, player.z + Math.cos(yaw) * Math.cos(pitch) * cameraDistance);
-      camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * 6.5));
+      moveCameraSafely(6.5, delta, 0.52);
       cameraLook.lerp(target, 1 - Math.exp(-delta * 8));
       camera.lookAt(cameraLook);
     }
