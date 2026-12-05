@@ -1,42 +1,66 @@
 import { get } from 'svelte/store';
 import { gameState, initialGameState } from '../stores/game.js';
-import { settings } from '../stores/settings.js';
+import { migrateMysteryProgress, normalizeMysteryJournal } from '../engines/mystery.js';
+import { reconcileRetentionProgress } from '../engines/retention.js';
+import { flushPendingRetentionEvents, recordRetentionEvent } from '../engines/retentionRuntime.js';
+import { mergeAccessibleSettings, settings } from '../stores/settings.js';
 import { theme } from '../stores/theme.js';
 import { role } from '../stores/role.js';
 import { getRecord, putRecord, getAllStores, storageMode, openDatabase } from './idb.js';
-import { setupSyncListeners, enqueueSync } from './syncQueue.js';
+import { setupSyncListeners } from './syncQueue.js';
+import { createSavePayload } from './exporter.js';
 
 let saveTimer;
+let settingsSaveTimer;
 let detachSync;
+let detachSettings;
 let lastSavedAt = 0;
-let lastScoreKey = '';
 let active = false;
+let cloudSaveChain = Promise.resolve();
+
+function queueCloudBackup() {
+  if (!get(settings).cloudSyncEnabled || typeof window === 'undefined') return;
+  cloudSaveChain = cloudSaveChain.then(async () => {
+    if (!get(settings).cloudSyncEnabled) return;
+    const cloud = await import('./cloudSync.js');
+    if (!await cloud.isCloudAccountConnected()) return;
+    await cloud.saveCloudSnapshot(await createSavePayload());
+  }).catch((error) => {
+    console.warn('Cloud backup is waiting for a successful retry:', error?.message || error);
+  });
+}
 
 export async function restoreGame() {
   await openDatabase();
   const [profile, world] = await Promise.all([getRecord('castaway_profile', 'main'), getRecord('island_worlds', 'primary')]);
+  const prefersReducedMotion = typeof window !== 'undefined'
+    && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+  settings.update((current) => mergeAccessibleSettings(current, profile?.settings, prefersReducedMotion));
   if (profile) {
-    if (profile.settings) settings.set({ ...get(settings), ...profile.settings });
     if (profile.theme) theme.set(profile.theme);
     if (profile.role) role.set(profile.role);
   }
-  if (world?.game) gameState.set({ ...structuredClone(initialGameState), ...world.game, gameReady: false });
+  if (world?.game) gameState.set({
+    ...structuredClone(initialGameState),
+    ...reconcileRetentionProgress(migrateMysteryProgress(world.game)),
+    gameReady: false
+  });
   return { profile, world, storage: storageMode() };
 }
 
-export async function saveCurrentState({ enqueueScore = true } = {}) {
+export async function saveCurrentState() {
   const state = get(gameState);
-  const profile = { id: 'main', role: get(role), theme: get(theme), preset: state.preset, settings: get(settings), achievements: state.discovered, controls: 'wasd-pointer-touch', updatedAt: Date.now() };
+  const profile = {
+    id: 'main', role: get(role), theme: get(theme), preset: state.preset, settings: get(settings),
+    achievements: (state.retention?.achievementUnlocks || []).map((item) => item.id),
+    discoveredLandmarks: state.discovered, controls: 'wasd-pointer-touch', updatedAt: Date.now()
+  };
   const world = { slot: 'primary', seed: 'isle-41', time: state.clock, weather: state.weather, game: state, updatedAt: Date.now() };
   const builds = { id: 'primary', pieces: state.built, raft: state.raft, updatedAt: Date.now() };
-  const journal = { id: 1, notes: state.journal.notes, entries: state.journal.entries, screenshots: state.journal.screenshots, discovered: state.discovered, day: state.day, updatedAt: Date.now() };
+  const journal = { ...normalizeMysteryJournal(state.journal), id: 1, discovered: state.discovered, day: state.day, updatedAt: Date.now() };
   await Promise.all([putRecord('castaway_profile', profile), putRecord('island_worlds', world), putRecord('camp_builds', builds), putRecord('journal_logs', journal)]);
   lastSavedAt = Date.now();
-  const scoreKey = `${state.day}:${state.discovered.length}:${state.ending || 'exploring'}`;
-  if (enqueueScore && scoreKey !== lastScoreKey) {
-    lastScoreKey = scoreKey;
-    await enqueueSync('scoreboard', { days: state.day, landmarks: state.discovered.length, ending: state.ending || 'exploring' });
-  }
+  queueCloudBackup();
   return lastSavedAt;
 }
 
@@ -46,18 +70,54 @@ export function getLastSavedAt() { return lastSavedAt; }
 export function startGameVault({ restore = true } = {}) {
   if (active || typeof window === 'undefined') return () => {};
   active = true;
-  if (restore) restoreGame().catch((error) => console.warn('Save restore is using fresh island state:', error));
+  const restored = restore
+    ? restoreGame().catch((error) => console.warn('Save restore is using fresh island state:', error))
+    : Promise.resolve();
   detachSync = setupSyncListeners();
-  const save = () => saveCurrentState({ enqueueScore: false }).catch((error) => console.warn('Autosave failed:', error));
+  const save = () => saveCurrentState().catch((error) => console.warn('Autosave failed:', error));
+  let sessionActive = false;
+  const startSession = () => {
+    if (sessionActive || document.visibilityState === 'hidden') return;
+    sessionActive = true;
+    recordRetentionEvent('session_start');
+    void flushPendingRetentionEvents();
+  };
+  const endSession = (reason = 'hidden') => {
+    if (!sessionActive) return;
+    sessionActive = false;
+    recordRetentionEvent('session_end', { reason });
+  };
+  restored.then(() => {
+    if (!active) return;
+    if (document.visibilityState !== 'hidden') startSession();
+    let initialEmission = true;
+    detachSettings = settings.subscribe(() => {
+      if (initialEmission) { initialEmission = false; return; }
+      clearTimeout(settingsSaveTimer);
+      settingsSaveTimer = setTimeout(save, 650);
+    });
+  });
   saveTimer = setInterval(save, 30000);
-  const visibility = () => { if (document.visibilityState === 'hidden') save(); };
-  window.addEventListener('beforeunload', save);
+  const visibility = () => {
+    if (document.visibilityState === 'hidden') { endSession('hidden'); save(); }
+    else { startSession(); void flushPendingRetentionEvents(); }
+  };
+  const pageExit = () => { endSession('pagehide'); save(); };
+  const online = () => { void flushPendingRetentionEvents(); };
+  window.addEventListener('beforeunload', pageExit);
+  window.addEventListener('pagehide', pageExit);
+  window.addEventListener('online', online);
   document.addEventListener('visibilitychange', visibility);
   return () => {
     active = false;
+    endSession('unmount');
     clearInterval(saveTimer);
+    clearTimeout(settingsSaveTimer);
     detachSync?.();
-    window.removeEventListener('beforeunload', save);
+    detachSettings?.();
+    window.removeEventListener('beforeunload', pageExit);
+    window.removeEventListener('pagehide', pageExit);
+    window.removeEventListener('online', online);
     document.removeEventListener('visibilitychange', visibility);
     save();
   };

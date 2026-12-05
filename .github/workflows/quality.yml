@@ -21,16 +21,24 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: '22'
           cache: npm
 
       - name: Install locked dependencies
         run: npm ci
+
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Run API contract tests
+        run: python -m unittest discover -s tests -v
 
       - name: Run engine regression tests
         run: npm run test:engines

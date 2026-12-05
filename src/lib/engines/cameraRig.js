@@ -21,6 +21,22 @@ export function terrainSafeCameraPosition(target, desired, heightAt, { clearance
   return { ...desired };
 }
 
+export function firstPersonCameraPose(player, yaw, pitch, { eyeHeight = 1.57, cameraOffset = 0.06, lookDistance = 12, lookPitchScale = 9 } = {}) {
+  const target = { x: player.x, y: player.y + eyeHeight, z: player.z };
+  const directionScale = Math.cos(pitch);
+  const position = {
+    x: player.x - Math.sin(yaw) * directionScale * cameraOffset,
+    y: target.y + Math.sin(pitch),
+    z: player.z + Math.cos(yaw) * directionScale * cameraOffset
+  };
+  const lookAt = {
+    x: target.x + Math.sin(yaw) * lookDistance,
+    y: target.y + Math.sin(pitch) * lookPitchScale,
+    z: target.z - Math.cos(yaw) * lookDistance
+  };
+  return { target, position, lookAt };
+}
+
 export function keepCameraAboveGround(position, heightAt, clearance = 0.55) {
   const ground = heightAt(position.x, position.z);
   if (!Number.isFinite(ground)) return { ...position };

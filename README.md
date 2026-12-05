@@ -18,9 +18,17 @@ Use **WASD** to move, **Shift** to sprint, **Space** to jump/swim, **E** to inte
 ```sh
 npm run build                 # Vercel adapter
 npm run build:capacitor       # static Capacitor web bundle
+npm run android:sync          # build static assets and sync the native Android project
+npm run build:desktop         # static Electron desktop bundle
+npm run steam:linux           # Linux x64 SteamPipe staging folder
+npm run steam:windows         # run on Windows for a Windows x64 SteamPipe staging folder
 ```
 
-The project intentionally contains no TypeScript toolchain. See the in-game Journal for controls, island objectives and system status. Toolchain versions, security overrides and upgrade notes are documented in [`docs/DEPENDENCY_NOTES.md`](docs/DEPENDENCY_NOTES.md).
+`android:sync` needs the Android SDK/Gradle environment only for the later APK/AAB build. CI produces a debug APK artifact; a signed release requires the Android keystore secrets described in [`docs/PLAY_STORE_ASO.md`](docs/PLAY_STORE_ASO.md). Steam commands prepare local staging artifacts only; publisher AppID/depot setup and SteamPipe upload are not configured.
+
+Local play and saves work without an account. Supabase-backed cloud saves, public scores, and opt-in account-linked milestone analytics stay disabled until a confirmed Castaway project is configured. See [`docs/CLOUD_AND_ANALYTICS.md`](docs/CLOUD_AND_ANALYTICS.md) and the in-game **Cloud** panel for consent and privacy details.
+
+The project intentionally contains no TypeScript toolchain. See the in-game Journal for controls, island objectives and system status. Toolchain versions, security overrides and upgrade notes are documented in [`docs/DEPENDENCY_NOTES.md`](docs/DEPENDENCY_NOTES.md). Localization setup and current Kiswahili coverage are in [`docs/LOCALIZATION.md`](docs/LOCALIZATION.md).
 
 ## Character and world art
 

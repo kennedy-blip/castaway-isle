@@ -39,7 +39,7 @@
 </div>
 
 <style>
-  .hotbar{position:absolute;left:50%;bottom:max(23px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:7px;padding:7px;border-radius:17px;background:rgba(7,22,24,.5);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(18px);transition:opacity .4s,transform .4s;z-index:10}
+  .hotbar{position:absolute;left:50%;bottom:max(23px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;gap:7px;padding:7px;border-radius:17px;background:rgba(7,22,24,.9);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(18px);transition:opacity .4s,transform .4s;z-index:10}
   .hotbar.dim{opacity:0;transform:translate(-50%,12px);pointer-events:none}
   .hotbar-slot{position:relative;width:54px;height:57px;padding:5px;border-radius:11px;border:1px solid transparent;background:rgba(255,255,255,.045);color:#f1f3e9;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;transition:.18s;cursor:pointer}
   .hotbar-slot:hover{background:rgba(255,255,255,.12);transform:translateY(-2px)}

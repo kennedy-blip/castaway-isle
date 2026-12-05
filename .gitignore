@@ -2,6 +2,10 @@ node_modules/
 .svelte-kit/
 .vercel/
 build/
+release/
+dist/
+/public/basis/basis_transcoder.js
+/public/basis/basis_transcoder.wasm
 android/.gradle/
 android/**/build/
 android/local.properties

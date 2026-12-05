@@ -1,9 +1,12 @@
 <script>
   import { gameController } from '#stores/game';
+  import { settings } from '#stores/settings';
+  import { formatKeyboardBinding } from '#engines/inputBindings.js';
   export let action = { label: 'Gather', icon: '✦', enabled: true };
   let holding = false;
   let holdFired = false;
   let holdTimer;
+  $: interactionKey = formatKeyboardBinding($settings.inputBindings?.keyboard?.interact);
   function trigger() {
     if ($gameController?.interact) $gameController.interact();
   }
@@ -19,7 +22,7 @@
 <button class:unavailable={!action.enabled} class:pressing={holding} class="context-button glass-button" aria-label={`${action.label}, tap to interact, hold to use`} on:pointerdown={startHold} on:pointerup={endHold} on:pointerleave={endHold} on:click={clickAction}>
   <span class="action-icon">{action.icon}</span>
   <span class="action-copy"><small>INTERACT</small><b>{action.label}</b></span>
-  <span class="action-key">E</span>
+  <span class="action-key">{interactionKey}</span>
 </button>
 
 <style>

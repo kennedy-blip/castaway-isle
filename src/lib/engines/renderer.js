@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { get } from 'svelte/store';
 import { createTerrain, terrainSurfaceHeightAt } from './terrain.js';
 import { islandHeightAt, islandBiomeAt } from './noise.js';
@@ -7,9 +6,10 @@ import { createFixedLoop } from './gameLoop.js';
 import { createInputRouter } from './inputRouter.js';
 import { gameState, setGameController } from '../stores/game.js';
 import { settings } from '../stores/settings.js';
+import { publishCaption } from '../stores/captions.js';
 import { theme as activeTheme } from '../stores/theme.js';
 import { sampleOceanSurface, waveUniformData } from './oceanSurface.js';
-import { skyLighting } from './sky.js';
+import { blendSkyLighting, createLightningController, skyLighting, WEATHER_TRANSITION_SECONDS } from './sky.js';
 import { tideHeight } from './tides.js';
 import { updateWeather, weatherForcing } from './weather.js';
 import { advanceVitals } from './vitals.js';
@@ -19,25 +19,36 @@ import { placeBuild, validateBuildSite } from './buildSystem.js';
 import { craftRecipe } from './crafting.js';
 import { LANDMARKS } from './landmarks.js';
 import { createPostProcessor, createQualityGovernor, renderScaleForQuality } from './postfx.js';
+import { createGltfAssetLoader } from './gltfAssetLoader.js';
+import { createInstancedResourceBatches, setInstancedResourceColor, setInstancedResourceVisible } from './instancedResources.js';
+import { isDistanceLodActive } from './lod.js';
+import { createWebGLRenderer } from './webglBackend.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
-import { stepGroundMotion } from './groundMotion.js';
-import { terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
+import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
+import { createFeedbackSystem } from './feedbackSystem.js';
+import { firstPersonCameraPose, terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
 import { createSettlerSimulation } from './settlers.js';
 import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
 import { createClanCamps, updateClanCamps } from './clanCamps.js';
 import { createHumanAnimator } from './humanAnimation.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
+import { installStylizedShadingOnObject } from './stylizedShading.js';
+import { getInteractableHighlightIntensity } from './resourceHighlight.js';
 import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
 import { attemptRescueDetection, canSeeSOSLetters, mirrorAlignment } from './signalSystem.js';
 import { morseDuration, morseSequence } from './morse.js';
 import { daylightAt, solarPosition } from './timeOfDay.js';
 import { simulateEcology } from './ecologyMirror.js';
+import { normalizeMysteryJournal, revealMysteryClues } from './mystery.js';
+import { recordRetentionEvent } from './retentionRuntime.js';
 import oceanShader from '../../shaders/ocean_island.glsl?raw';
 
 const SEED = 41041;
 const WORLD_HALF = 410;
 const TAU = Math.PI * 2;
+const BLOOM_LAYER = 1;
+const INTERACTABLE_HIGHLIGHT_RANGE = 4.6;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const lerp = (a, b, t) => a + (b - a) * t;
 
@@ -56,14 +67,16 @@ function makeSky(scene) {
   const geometry = new THREE.SphereGeometry(1000, 36, 24);
   const colors = [];
   const position = geometry.attributes.position;
+  const heightWeights = new Float32Array(position.count);
   const upper = new THREE.Color('#3d7785');
   const middle = new THREE.Color('#8fbabb');
   const horizon = new THREE.Color('#e9b394');
+  const color = new THREE.Color();
   for (let i = 0; i < position.count; i += 1) {
     const height = clamp(position.getY(i) / 1000, -1, 1);
-    const color = height > 0.02
-      ? middle.clone().lerp(upper, clamp((height - 0.02) / 0.9, 0, 1))
-      : horizon.clone().lerp(middle, clamp((height + 1) / 1.02, 0, 1));
+    heightWeights[i] = height;
+    if (height > 0.02) color.copy(middle).lerp(upper, clamp((height - 0.02) / 0.9, 0, 1));
+    else color.copy(horizon).lerp(middle, clamp((height + 1) / 1.02, 0, 1));
     colors.push(color.r, color.g, color.b);
   }
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
@@ -88,9 +101,27 @@ function makeSky(scene) {
   sun.shadow.normalBias = 0.025;
   scene.add(sun);
   scene.add(sun.target);
-  const disc = new THREE.Mesh(new THREE.SphereGeometry(8, 20, 14), new THREE.MeshBasicMaterial({ color: '#fff0c8', fog: false }));
+  const disc = new THREE.Mesh(new THREE.SphereGeometry(8, 20, 14), new THREE.MeshBasicMaterial({ color: '#fff0c8', fog: false, toneMapped: false }));
+  disc.layers.enable(BLOOM_LAYER);
   scene.add(disc);
-  return { sky, sun, hemisphere, disc };
+  return {
+    sky, sun, hemisphere, disc, heightWeights, colors: geometry.attributes.color,
+    paletteTop: new THREE.Color(), paletteMiddle: new THREE.Color(), paletteHorizon: new THREE.Color(), paletteColor: new THREE.Color()
+  };
+}
+
+function updateSkyPalette(skyState, lighting) {
+  const { heightWeights, colors, paletteTop, paletteMiddle, paletteHorizon, paletteColor } = skyState;
+  paletteTop.set(lighting.skyTop);
+  paletteMiddle.set(lighting.skyMiddle);
+  paletteHorizon.set(lighting.skyHorizon);
+  for (let index = 0; index < heightWeights.length; index += 1) {
+    const height = heightWeights[index];
+    if (height > 0.02) paletteColor.copy(paletteMiddle).lerp(paletteTop, clamp((height - 0.02) / 0.9, 0, 1));
+    else paletteColor.copy(paletteHorizon).lerp(paletteMiddle, clamp((height + 1) / 1.02, 0, 1));
+    colors.setXYZ(index, paletteColor.r, paletteColor.g, paletteColor.b);
+  }
+  colors.needsUpdate = true;
 }
 
 function createOcean(scene) {
@@ -114,6 +145,8 @@ function createOcean(scene) {
       uSunDirection: { value: new THREE.Vector3(0.3, 0.8, -0.4) },
       uWaterColor: { value: new THREE.Color('#0c5265') },
       uShallowColor: { value: new THREE.Color('#43a998') },
+      uFogColor: { value: new THREE.Color('#a8c9c9') },
+      uFogDensity: { value: 0.00135 },
       uDaylight: { value: 0.72 }
     },
     transparent: true,
@@ -494,14 +527,13 @@ function createResources(scene, seed) {
     const y = islandHeightAt(x, z, seed);
     if (y < 0.1 || y > 50) return;
     const low = ['stick', 'driftwood', 'bamboo', 'palmLeaf', 'fiber'].includes(type);
-    const mesh = new THREE.Mesh(geometries[type], materials[type]);
-    mesh.position.set(x, y + (low ? 0.2 : 0.42), z);
-    mesh.rotation.set(0.05, yaw, ['stick', 'driftwood', 'bamboo'].includes(type) ? Math.PI / 2 : 0.03);
-    mesh.scale.setScalar(scale);
-    mesh.castShadow = true;
-    mesh.userData = { resource: type, resourceId: `${type}:${x.toFixed(2)}:${z.toFixed(2)}`, available: true };
-    scene.add(mesh);
-    nodes.push(mesh);
+    nodes.push({
+      position: new THREE.Vector3(x, y + (low ? 0.2 : 0.42), z),
+      rotation: new THREE.Euler(0.05, yaw, ['stick', 'driftwood', 'bamboo'].includes(type) ? Math.PI / 2 : 0.03),
+      scale: new THREE.Vector3(scale, scale, scale),
+      visible: true,
+      userData: { resource: type, resourceId: `${type}:${x.toFixed(2)}:${z.toFixed(2)}`, available: true }
+    });
   };
   const types = Object.keys(geometries);
   for (let i = 0; i < 126; i += 1) {
@@ -520,6 +552,10 @@ function createResources(scene, seed) {
   addNode('palmLeaf', -1.3, 233.1, 0.9, 0.4);
   addNode('flint', 4, 235.1, 0.82, 1.5);
   addNode('clay', -4.4, 235.2, 0.9, 2.7);
+  // A second leaf and fiber make the first tinder + flint-and-steel route attainable from the spawn cluster.
+  addNode('palmLeaf', 4.2, 232.2, 0.84, 1.1);
+  addNode('fiber', -3.4, 232.4, 0.88, 2.2);
+  createInstancedResourceBatches(scene, nodes, { geometries, materials });
   return nodes;
 }
 
@@ -625,6 +661,7 @@ function createFireVisual() {
     group.add(log);
   }
   const flame = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.2, 9), flameMaterial);
+  flame.layers.enable(BLOOM_LAYER);
   flame.position.y = 0.8;
   group.add(flame);
   const light = new THREE.PointLight('#ff8c4d', 2.4, 20, 1.5);
@@ -674,23 +711,16 @@ function smoothAngle(current, target, amount) {
   return current + difference * amount;
 }
 
-export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () => {} } = {}) {
+export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () => {}, onFeedback = () => {} } = {}) {
   const savedState = get(gameState);
   const savedPlayer = savedState.player || {};
   const initialQuality = get(settings).quality || 'balanced';
   let quality = initialQuality;
-  const basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
+  let basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
   const scene = new THREE.Scene();
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
+  const renderer = createWebGLRenderer(canvas, { pixelRatio: basePixelRatio * renderScaleForQuality(quality) });
   renderer.setSize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight, false);
-  renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
-  renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.info.autoReset = false;
-  const postFx = createPostProcessor(renderer);
+  const postFx = createPostProcessor(renderer, { bloomLayer: BLOOM_LAYER });
   const qualityGovernor = createQualityGovernor({ quality, onChange: (change) => {
     quality = change.quality;
     renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
@@ -701,12 +731,26 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let selectedTheme = 'obsidian';
   const unsubscribeTheme = activeTheme.subscribe((value) => { selectedTheme = value; });
   const camera = new THREE.PerspectiveCamera(59, 1, 0.1, 1800);
+  const feedback = createFeedbackSystem();
+  const lightningController = createLightningController({ seed: SEED + 771 });
+  let feedbackFrameScale = 1;
+  let lightningStrength = 0;
   const world = createTerrain(SEED);
   scene.add(world);
   const terrainHeight = (x, z) => terrainSurfaceHeightAt(world.geometry, x, z);
   const settlerSimulation = createSettlerSimulation({ seed: SEED, heightAt: terrainHeight });
   const clanCamps = createClanCamps(scene, terrainHeight);
   const sky = makeSky(scene);
+  const signalGlint = new THREE.Mesh(
+    new THREE.SphereGeometry(0.48, 14, 10),
+    new THREE.MeshBasicMaterial({ color: '#fff3a8', transparent: true, opacity: 0.95, fog: false, toneMapped: false })
+  );
+  signalGlint.name = 'signal mirror glint';
+  signalGlint.visible = false;
+  signalGlint.layers.enable(BLOOM_LAYER);
+  const signalGlintDirection = new THREE.Vector3(0, 0.2, -1);
+  let signalGlintAimed = Boolean(savedState.signal?.mirrorAligned);
+  scene.add(signalGlint);
   const water = createOcean(scene);
   const foliage = addFoliage(scene, SEED);
   const clouds = addClouds(scene);
@@ -720,14 +764,17 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let characterAnimator = null;
   let characterReady = false;
   let settlerActors = [];
+  const gltfAssets = createGltfAssetLoader(renderer);
   let activeGesture = null;
+  let hostPaused = false;
   let destroyed = false;
   const initialYaw = (savedPlayer.heading || 0) * Math.PI / 180;
   let visualYaw = Math.PI - initialYaw;
-  new GLTFLoader().load('/models/castaway-human.glb', (gltf) => {
+  gltfAssets.loader.load('/models/castaway-human.glb', (gltf) => {
     if (destroyed) { disposeSceneResources(gltf.scene); return; }
     const rig = gltf.scene;
     preparePlayerHumanRig(rig);
+    installStylizedShadingOnObject(rig);
     const bounds = new THREE.Box3();
     rig.updateMatrixWorld(true);
     rig.traverse((object) => { if (object.isMesh && object.visible) bounds.expandByObject(object); });
@@ -748,13 +795,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     animatedActor.visible = !player.firstPerson;
     actor.visible = false;
     settlerActors = createSettlerActors(scene, rig, clips, settlerSimulation.settlers);
+    for (const settlerActor of settlerActors) installStylizedShadingOnObject(settlerActor.group);
     console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips ·', settlerActors.length, 'island settlers');
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
   });
   const resources = createResources(scene, SEED);
   const depleted = new Set(savedState.depletedResources || []);
-  for (const node of resources) if (depleted.has(node.userData.resourceId)) { node.visible = false; node.userData.available = false; }
+  for (const node of resources) if (depleted.has(node.userData.resourceId)) setInstancedResourceVisible(node, false);
   const builtVisuals = new Map();
   let raftVisual = null;
   for (const piece of savedState.built || []) {
@@ -768,18 +816,30 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   if (raftVisual && savedState.raft?.seaworthy) addRaftRigVisual(raftVisual);
   const savedClock = Number.isFinite(savedState.clock) ? savedState.clock : 6.1;
   let islandDay = Math.max(1, savedState.day || 1);
+  let lastTrackedDay = islandDay;
   let player = {
     x: Number.isFinite(savedPlayer.x) ? savedPlayer.x : 0,
     y: Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1) ? savedPlayer.y : terrainHeight(0, 235),
     z: Number.isFinite(savedPlayer.z) && (savedPlayer.z !== 235 || islandDay > 1) ? savedPlayer.z : 235,
     vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
-    grounded: savedPlayer.grounded !== false, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
+    grounded: savedPlayer.grounded !== false, coyoteTime: 0, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
     firstPerson: get(settings).firstPerson, stepPhase: 0, oxygen: savedPlayer.oxygen ?? 45,
     bodyTemp: savedPlayer.bodyTemp ?? 36.8, elapsed: Number.isFinite(savedState.sceneTime) ? savedState.sceneTime : 0,
     simClock: savedClock, vitalsElapsed: 0, fireElapsed: 0, publishElapsed: 0
   };
   let cameraDistance = 7.7;
   let weatherType = ['clear', 'trade', 'squall', 'storm'].includes(savedState.weather) ? savedState.weather : 'clear';
+  let weatherTransitionFrom = weatherType;
+  let weatherTransitionElapsed = WEATHER_TRANSITION_SECONDS;
+  function transitionWeather(nextWeather) {
+    if (nextWeather === weatherType) return;
+    weatherTransitionFrom = weatherType;
+    weatherType = nextWeather;
+    weatherTransitionElapsed = 0;
+  }
+  if (signalGlintAimed) {
+    signalGlintDirection.set(Math.sin(player.yaw), 0.08, -Math.cos(player.yaw)).normalize();
+  }
   let currentTide = tideHeight(player.simClock) * 0.42;
   let lastWeatherDay = islandDay;
   let lastEcologyDay = Math.max(1, savedState.ecology?.day || islandDay);
@@ -803,9 +863,26 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     fireGroup.position.set(savedState.fire.x, savedState.fire.y || 0, savedState.fire.z);
     scene.add(fireGroup);
   }
+  installStylizedShadingOnObject(scene);
   const target = new THREE.Vector3();
   const cameraPosition = new THREE.Vector3();
   const cameraLook = new THREE.Vector3();
+  const cameraShakeTarget = new THREE.Vector3();
+  const cameraBasePosition = new THREE.Vector3();
+  const cameraBaseQuaternion = new THREE.Quaternion();
+  const cameraShakeOffset = new THREE.Vector3();
+  const cameraShakeRotation = new THREE.Quaternion();
+  const previousCameraPosition = new THREE.Vector3();
+  const previousCameraQuaternion = new THREE.Quaternion();
+  const cameraCurrentForward = new THREE.Vector3();
+  const cameraPreviousForward = new THREE.Vector3();
+  const cameraRight = new THREE.Vector3();
+  const cameraUp = new THREE.Vector3();
+  const cameraPositionDelta = new THREE.Vector3();
+  const cameraDirectionDelta = new THREE.Vector3();
+  const cameraMotionVector = new THREE.Vector2();
+  let hasCameraHistory = false;
+  const cameraRollAxis = new THREE.Vector3(0, 0, 1);
   const input = createInputRouter(canvas, (action, value) => {
     if (action === 'camera') player.firstPerson = Boolean(value);
     if (action === 'interact') interact();
@@ -813,11 +890,48 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (action === 'journal') onAction('journal');
     if (action === 'escape') onAction('escape');
   });
+  function dispatchFeedback(type, options = {}) {
+    const accessibility = get(settings);
+    const cue = feedback.dispatch(type, {
+      ...options,
+      hitStop: options.hitStop ?? !accessibility.reducedMotion,
+      shake: options.shake ?? !accessibility.reducedMotion,
+      particles: options.particles ?? !accessibility.reducedMotion
+    });
+    onFeedback(cue);
+    return cue;
+  }
   let ghostTimer = null;
   let ghostActive = false;
   let morseTimer = null;
   let resizeObserver;
   let lastDiscovery = '';
+  let highlightedResource = null;
+  let resourceHighlightAmount = -1;
+  const defaultResourceColor = new THREE.Color(1, 1, 1);
+  const highlightResourceColor = new THREE.Color('#fff1c4');
+
+  function setHighlightedResource(node) {
+    if (highlightedResource === node) return;
+    if (highlightedResource) setInstancedResourceColor(highlightedResource, defaultResourceColor);
+    highlightedResource = node;
+    resourceHighlightAmount = -1;
+  }
+
+  function updateResourceHighlight(time) {
+    if (!highlightedResource?.userData.available || !highlightedResource.visible) {
+      setHighlightedResource(null);
+      return;
+    }
+    const accessibility = get(settings);
+    const staticCue = accessibility.reducedMotion || accessibility.reduceFlashes;
+    const pulse = getInteractableHighlightIntensity(time, { staticCue });
+    const amount = 0.25 + pulse * 0.65;
+    if (Math.abs(amount - resourceHighlightAmount) >= 0.04) {
+      resourceHighlightAmount = amount;
+      setInstancedResourceColor(highlightedResource, defaultResourceColor.clone().lerp(highlightResourceColor, amount));
+    }
+  }
 
   function nearestResource() {
     let nearest = null;
@@ -847,12 +961,13 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const settler = actor.state;
       const distance = Math.hypot(settler.x - player.x, settler.z - player.z);
       actor.group.position.set(settler.x, settler.y, settler.z);
-      actor.group.visible = distance < 118;
+      actor.group.visible = isDistanceLodActive(actor.group.visible, distance, 118, 132);
+      const castsShadow = actor.group.visible && isDistanceLodActive(actor.shadowEnabled, distance, 52, 66);
+      setSettlerShadow(actor, castsShadow);
       if (!actor.group.visible) continue;
       actor.visualYaw = smoothAngle(actor.visualYaw ?? actor.group.rotation.y, Math.PI - settler.heading, 1 - Math.exp(-dt * 8));
       actor.group.rotation.y = actor.visualYaw;
       if (actor.badge) actor.badge.visible = distance < 20;
-      setSettlerShadow(actor, distance < 38);
       actor.animator.transition({
         clip: settler.moving ? 'Walking_A' : 'Idle',
         timeScale: settler.moving ? Math.max(0.72, Math.min(1.12, settler.travelSpeed / 1.25)) : 1,
@@ -865,37 +980,49 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   function updateActionHint() {
     const near = nearestResource();
     const nearbySettler = nearestSettler(4.6);
+    const shouldTalk = Boolean(nearbySettler && nearbySettler.distance < 4.6 && (!near.node || nearbySettler.distance < near.distance));
     let action = { label: 'Gather', icon: '✦', kind: 'gather', enabled: near.distance < 4.6 };
     if (player.swimming) action = { label: 'Swim', icon: '↗', kind: 'swim', enabled: true };
-    if (near.node && near.distance < 4.6) {
+    if (near.node && near.distance < 4.6 && !player.swimming) {
       const labels = { stick: 'Pick up stick', stone: 'Gather stone', coconut: 'Take coconut', fiber: 'Gather fiber', palmLeaf: 'Gather palm leaf', clay: 'Collect clay', flint: 'Pick up flint', bamboo: 'Gather bamboo', shell: 'Collect shell', driftwood: 'Collect driftwood', resin: 'Gather resin' };
       const icons = { stick: '⌁', stone: '◈', coconut: '◉', fiber: '❋', palmLeaf: '❋', clay: '◌', flint: '◆', bamboo: '↟', shell: '◍', driftwood: '⌁', resin: '◉' };
       action = { label: labels[near.node.userData.resource], icon: icons[near.node.userData.resource], kind: 'gather', enabled: true };
     }
-    if (nearbySettler && nearbySettler.distance < 4.6 && (!near.node || nearbySettler.distance < near.distance)) {
+    if (shouldTalk) {
       const speaker = nearbySettler.settler;
       action = { label: `Talk to ${speaker.name.split(' ').at(-1)}`, icon: speaker.clan.badge, kind: 'talk', enabled: true };
     }
+    setHighlightedResource(!player.swimming && !shouldTalk && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
     gameState.update((state) => ({ ...state, activeAction: action }));
   }
 
   function talkToSettler(settler) {
     const known = get(gameState).metSettlers || [];
     const firstMeeting = !known.includes(settler.id);
+    let mysteryClueAdded = false;
+    let newClueIds = [];
     gameState.update((state) => {
       const metSettlers = state.metSettlers || [];
-      const entries = state.journal?.entries || [];
       const meeting = firstMeeting
         ? [{ day: islandDay, type: 'meeting', settler: settler.id, text: `Met ${settler.name}, ${settler.title.toLowerCase()} of the ${settler.clan.name} at ${settler.clan.homeName}. ${settler.clan.lore}`, at: Date.now() }]
         : [];
+      let journal = normalizeMysteryJournal(state.journal);
+      const previousClueIds = new Set(journal.clueIds);
+      if (firstMeeting) journal = revealMysteryClues(journal, { type: 'settler', id: settler.id });
+      newClueIds = journal.clueIds.filter((id) => !previousClueIds.has(id));
+      mysteryClueAdded = newClueIds.length > 0;
       return {
         ...state,
         metSettlers: firstMeeting ? [...new Set([...metSettlers, settler.id])] : metSettlers,
-        journal: { ...(state.journal || {}), entries: [...entries, ...meeting] }
+        journal: { ...journal, entries: [...journal.entries, ...meeting] }
       };
     });
+    if (firstMeeting) recordRetentionEvent('settler', { settlerId: settler.id });
+    for (const clueId of newClueIds) recordRetentionEvent('clue', { clueId });
     playHumanGesture('Interact');
-    gameState.notify(`${settler.name} · ${settler.clan.name}: “${settler.greeting}”`, 'info');
+    dispatchFeedback('meeting', { intensity: firstMeeting ? 1 : 0.55 });
+    publishCaption({ text: settler.greeting, speaker: settler.name, kind: 'dialogue', duration: 8000 });
+    gameState.notify(`${settler.name} · ${settler.clan.name}: “${settler.greeting}”${mysteryClueAdded ? ' · New clue added to the journal.' : ''}`, 'info');
   }
 
   function interact() {
@@ -910,15 +1037,17 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     }
     if (near.node && near.distance < 4.6) {
       const type = near.node.userData.resource;
-      near.node.visible = false;
-      near.node.userData.available = false;
+      setInstancedResourceVisible(near.node, false);
+      if (near.node === highlightedResource) setHighlightedResource(null);
       gameState.update((state) => ({
         ...state,
         inventory: { ...state.inventory, [type]: (state.inventory[type] || 0) + 1 },
         depletedResources: [...new Set([...(state.depletedResources || []), near.node.userData.resourceId])],
         goals: { ...state.goals, water: state.goals.water || type === 'coconut' }
       }));
+      recordRetentionEvent('gather', { resourceType: type });
       playHumanGesture('PickUp');
+      dispatchFeedback('pickup');
       gameState.notify(`${type === 'palmLeaf' ? 'Palm leaf' : type[0].toUpperCase() + type.slice(1)} gathered`, 'success');
       return;
     }
@@ -941,12 +1070,29 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       if (landmark.id === 'reef') { inventory.driftwood = (inventory.driftwood || 0) + 1; inventory.shell = (inventory.shell || 0) + 1; }
       if (['waterfall', 'lagoon'].includes(landmark.id)) goals.water = true;
     }
-    const entries = [...(state.journal?.entries || []), ...found.map((item) => ({ day: islandDay, text: `Discovered ${item.name}. ${item.note}`, type: 'discovery', landmark: item.id, at: Date.now() }))];
-    gameState.update((current) => ({ ...current, discovered: ids, bonuses, inventory, vitals, goals, journal: { ...current.journal, entries } }));
-    gameState.notify(`Discovered: ${found[0].name}`, 'success');
+    const discoveryEntries = found.map((item) => ({ day: islandDay, text: `Discovered ${item.name}. ${item.note}`, type: 'discovery', landmark: item.id, at: Date.now() }));
+    let mysteryCluesAdded = 0;
+    let newClueIds = [];
+    gameState.update((current) => {
+      let journal = normalizeMysteryJournal(current.journal);
+      const previousClueIds = new Set(journal.clueIds);
+      for (const landmark of found) journal = revealMysteryClues(journal, { type: 'landmark', id: landmark.id });
+      newClueIds = journal.clueIds.filter((id) => !previousClueIds.has(id));
+      mysteryCluesAdded = newClueIds.length;
+      journal = { ...journal, entries: [...journal.entries, ...discoveryEntries] };
+      return { ...current, discovered: ids, bonuses, inventory, vitals, goals, journal };
+    });
+    for (const landmark of found) recordRetentionEvent('landmark', { landmarkId: landmark.id });
+    for (const clueId of newClueIds) recordRetentionEvent('clue', { clueId });
+    dispatchFeedback('discovery', { intensity: clamp(0.9 + found.length * 0.12, 0.9, 1.35) });
+    gameState.notify(`Discovered: ${found[0].name}${mysteryCluesAdded ? ` · ${mysteryCluesAdded} new clue${mysteryCluesAdded === 1 ? '' : 's'} in the journal` : ''}`, 'success');
     if (canvas.toBlob) canvas.toBlob((blob) => {
       if (!blob || destroyed) return;
-      gameState.update((current) => ({ ...current, journal: { ...current.journal, screenshots: [...current.journal.screenshots, { landmark: found[0].id, day: current.day, blob, createdAt: Date.now() }] } }));
+      const createdAt = Date.now();
+      gameState.update((current) => {
+        const journal = normalizeMysteryJournal(current.journal);
+        return { ...current, journal: { ...journal, screenshots: [...journal.screenshots, { id: `shot-${found[0].id}-${createdAt}`, landmark: found[0].id, day: current.day, blob, createdAt }] } };
+      });
     }, 'image/jpeg', 0.78);
   }
 
@@ -973,8 +1119,19 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     });
     if (message) {
       playHumanGesture('Interact');
+      dispatchFeedback('use');
       gameState.notify(message, 'success');
     } else gameState.notify('No usable food or water in the pack.', 'warning');
+  }
+
+  function craft(recipeId, options) {
+    const result = craftRecipe(recipeId, options);
+    if (result.ok) {
+      recordRetentionEvent('craft', { recipeId });
+      playHumanGesture('Interact');
+      dispatchFeedback('craft');
+    }
+    return result;
   }
 
   function lightFire(method = 'bow-drill') {
@@ -993,6 +1150,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     inventory.tinder -= 1;
     inventory.stick -= 1;
     fireGroup = createFireVisual();
+    installStylizedShadingOnObject(fireGroup);
     fireGroup.position.set(x, y, z);
     scene.add(fireGroup);
     gameState.update((current) => ({
@@ -1002,6 +1160,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       goals: { ...current.goals, fire: true },
       journal: { ...current.journal, entries: [...current.journal.entries, { day: current.day, text: 'A fire was lit on the shore.', type: 'fire' }] }
     }));
+    recordRetentionEvent('fire', { fireMethod: method });
+    dispatchFeedback('fire', { intensity: 1.05 });
     gameState.notify('A small fire is burning. Keep it fed and shelter it from rain.', 'success');
     return { ok: true };
   }
@@ -1012,6 +1172,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (!state.inventory[resource]) { gameState.notify(`You need ${green ? 'a palm leaf' : 'fuel'} to feed the fire.`, 'warning'); return false; }
     const inventory = { ...state.inventory, [resource]: state.inventory[resource] - 1 };
     gameState.patch({ inventory, fire: addFireFuel(state.fire, { kilograms: green ? 0.25 : 0.6, green }) });
+    dispatchFeedback('fire', { intensity: 0.55 });
     gameState.notify(green ? 'Green fuel added. The smoke column is thicker.' : 'Dry fuel added to the fire.', 'success');
     return true;
   }
@@ -1031,15 +1192,20 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const placed = placeBuild(type, { x, y, z, rotation: player.yaw });
     if (!placed.ok) { gameState.notify(placed.reason, 'warning'); return placed; }
     const visual = createStructureVisual(type);
+    installStylizedShadingOnObject(visual);
     visual.position.set(placed.piece.x, placed.piece.y, placed.piece.z);
     visual.rotation.y = placed.piece.rotation;
     scene.add(visual);
     builtVisuals.set(placed.piece.id, visual);
-    if (type === 'leanTo' || type === 'aframe') gameState.update((current) => ({ ...current, goals: { ...current.goals, shelter: true }, fire: { ...current.fire, sheltered: true } }));
+    if (type === 'leanTo' || type === 'aframe') {
+      gameState.update((current) => ({ ...current, goals: { ...current.goals, shelter: true }, fire: { ...current.fire, sheltered: true } }));
+      recordRetentionEvent('shelter');
+    }
     if (type === 'raftFrame' || type === 'raft') {
       raftVisual = visual;
       gameState.update((current) => ({ ...current, raft: { ...current.raft, built: true, x: placed.piece.x, y: placed.piece.y, z: placed.piece.z } }));
     }
+    dispatchFeedback('build', { intensity: type === 'raftFrame' || type === 'raft' ? 1.1 : 0.9 });
     return placed;
   }
 
@@ -1047,6 +1213,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const state = get(gameState);
     if (!state.fire?.lit) { gameState.notify('There are no live embers to fan. Light a fire first.', 'warning'); return false; }
     gameState.patch({ fire: { ...state.fire, embers: Math.min(1, state.fire.embers + 0.22), temperature: Math.min(850, state.fire.temperature + 38), smoke: Math.max(0.05, state.fire.smoke - 0.04) } });
+    dispatchFeedback('fire', { intensity: 0.55 });
     gameState.notify('Blow simulator: the embers flare up.', 'success');
     return true;
   }
@@ -1063,6 +1230,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     raftVisual.position.set(waterPoint.x, waterPoint.y, waterPoint.z);
     raftVisual.rotation.y = yaw;
     gameState.patch({ raft: { ...state.raft, launched: true, x: waterPoint.x, y: waterPoint.y, z: waterPoint.z, speed: 0, heading: 0, aboard: false } });
+    dispatchFeedback('raft-launch');
     gameState.notify('Raft launched. Board it, rig a sail and keel, then steer for harbor lights.', 'success');
     return { ok: true, position: waterPoint };
   }
@@ -1074,6 +1242,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if ((state.inventory.sailKit || 0) < 1 || (state.inventory.keelKit || 0) < 1) { gameState.notify('Craft a palm-cloth sail and simple keel first.', 'warning'); return { ok: false }; }
     const inventory = { ...state.inventory, sailKit: state.inventory.sailKit - 1, keelKit: state.inventory.keelKit - 1 };
     addRaftRigVisual(raftVisual);
+    installStylizedShadingOnObject(raftVisual);
     raftRuntime.seaworthy = true;
     gameState.patch({ inventory, raft: { ...state.raft, seaworthy: true } });
     gameState.notify('Sail and keel rigged. Trim the sail to the trade wind.', 'success');
@@ -1087,7 +1256,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     raftRuntime.aboard = true;
     player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
     player.swimming = false;
+    player.coyoteTime = 0;
     gameState.patch({ raft: { ...state.raft, aboard: true } });
+    dispatchFeedback('raft-board', { hitStop: false, shake: false });
     gameState.notify(state.raft.seaworthy ? 'Aboard. Use the rudder buttons or A/D to steer.' : 'Aboard an unrigged raft. Rig a sail and keel before the voyage.', 'success');
     return { ok: true };
   }
@@ -1106,9 +1277,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         if (y > currentTide + 0.8) { landing = { x, y, z }; break; }
       }
     }
-    if (landing) { player.x = landing.x; player.y = landing.y; player.z = landing.z; player.swimming = false; player.grounded = true; }
-    else { player.x = raftRuntime.x; player.z = raftRuntime.z; player.y = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide }).height - 0.4; player.swimming = true; player.grounded = false; }
+    if (landing) { player.x = landing.x; player.y = landing.y; player.z = landing.z; player.swimming = false; player.grounded = true; player.coyoteTime = COYOTE_TIME_SECONDS; }
+    else { player.x = raftRuntime.x; player.z = raftRuntime.z; player.y = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide }).height - 0.4; player.swimming = true; player.grounded = false; player.coyoteTime = 0; }
     gameState.patch({ raft: { ...state.raft, aboard: false } });
+    if (landing) dispatchFeedback('landing', { intensity: 0.75 });
     gameState.notify(landing ? 'You stepped ashore.' : 'You left the raft in open water. Swim toward land.', landing ? 'success' : 'warning');
     return { ok: true, landing };
   }
@@ -1157,7 +1329,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const nextSignal = { ...signal, active: signal.active || Boolean(bundle || state.fire?.lit), attempts: (signal.attempts || 0) + 1, lastWindow: Math.floor(player.simClock * 2), lastDetection: { ...result, source, at: Date.now() } };
     if (result.detected) {
       const inventory = bundle ? { ...state.inventory, signalBundle: Math.max(0, state.inventory.signalBundle - 1) } : state.inventory;
-      gameState.patch({ ending: 'signal', inventory, signal: nextSignal, goals: { ...state.goals, signal: true }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'rescue', text: `A ${result.visitor} spotted the distress signal.`, at: Date.now() }] } });
+      const journal = normalizeMysteryJournal(state.journal);
+      gameState.patch({ ending: 'signal', inventory, signal: nextSignal, goals: { ...state.goals, signal: true }, journal: { ...journal, lastEnding: 'signal', entries: [...journal.entries, { day: islandDay, type: 'rescue', text: `A ${result.visitor} spotted the distress signal.`, at: Date.now() }] } });
+      if (state.ending !== 'signal') recordRetentionEvent('ending', { ending: 'signal' });
+      dispatchFeedback('rescue');
       gameState.notify(`Rescue! A ${result.visitor} saw your signal.`, 'success');
       return { ...result, ok: true };
     }
@@ -1179,6 +1354,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
 
   function aimSignalMirror() {
     const state = get(gameState);
+    signalGlintAimed = false;
+    signalGlint.visible = false;
     if (!(state.inventory.signalMirror > 0)) { gameState.notify('Craft a shell-polished signal mirror first.', 'warning'); return { ok: false }; }
     const sun = solarPosition(player.simClock, islandDay + 40, -12);
     const sunDirection = { x: Math.sin(sun.azimuth) * Math.cos(sun.elevation), y: Math.sin(sun.elevation), z: Math.cos(sun.azimuth) * Math.cos(sun.elevation) };
@@ -1193,6 +1370,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const sunlight = daylightAt(player.simClock, islandDay + 40, -12) > 0.12;
     const clear = weatherType !== 'storm' && weatherType !== 'squall';
     if (!aligned || !sunlight || !clear) { gameState.notify('Mirror glint needs a sunlit, clear sky. Try again at dawn or midday.', 'warning'); return { ok: false }; }
+    signalGlintDirection.set(reflected.x, reflected.y, reflected.z).normalize();
+    signalGlintAimed = true;
+    signalGlint.visible = true;
     gameState.patch({ signal: { ...state.signal, active: true, mirrorAligned: true }, goals: { ...state.goals, signal: true } });
     gameState.notify('Mirror glint aimed toward the horizon.', 'success');
     return attemptSignal('mirror');
@@ -1259,14 +1439,19 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }
 
   const controller = {
-    interact, use: useItem, craft: (recipeId, options) => craftRecipe(recipeId, options), build: buildStructure,
+    interact, use: useItem, craft, build: buildStructure,
     lightFire, feedFire, blow: blowEmbers, autoExplore, setPreset, launchRaft, rigRaft, boardRaft, disembarkRaft,
     setSailTrim, setRudder, starFix, plotCourse, signal: raiseSignal, signalMirror: aimSignalMirror, sendMorse,
     setTouchStick: input.setTouchStick, setLookDelta: input.setLookDelta, setAction: input.setAction,
     zoom: (amount) => { cameraDistance = clamp(cameraDistance + Number(amount || 0), 4.4, 15); },
     setCameraMode: (mode) => { player.firstPerson = mode === 'first'; },
+    setPaused: (paused) => {
+      hostPaused = Boolean(paused);
+      gameState.patch({ paused: hostPaused });
+      if (hostPaused) input.setTouchStick(0, 0);
+    },
     getPlayer: () => ({ x: player.x, y: player.y, z: player.z, yaw: player.yaw, swimming: player.swimming }),
-    setWeather: (weather) => { if (['clear', 'trade', 'squall', 'storm'].includes(weather)) { weatherType = weather; gameState.patch({ weather }); } },
+    setWeather: (weather) => { if (['clear', 'trade', 'squall', 'storm'].includes(weather)) { transitionWeather(weather); gameState.patch({ weather }); } },
     destroy: () => stop()
   };
   setGameController(controller);
@@ -1276,15 +1461,23 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     player.simClock += dt / 60;
     let crossedMidnight = false;
     if (player.simClock >= 24) { player.simClock -= 24; islandDay += 1; crossedMidnight = true; }
+    if (islandDay > lastTrackedDay) {
+      lastTrackedDay = islandDay;
+      recordRetentionEvent('day_reached', { day: islandDay });
+    }
     currentTide = tideHeight(player.simClock) * 0.42;
     if (crossedMidnight && islandDay !== lastWeatherDay) {
-      weatherType = updateWeather(0, islandDay, SEED);
+      transitionWeather(updateWeather(0, islandDay, SEED));
       lastWeatherDay = islandDay;
       const state = get(gameState);
       const elapsedDays = Math.max(1, islandDay - lastEcologyDay);
       lastEcologyDay = islandDay;
       gameState.patch({ weather: weatherType, ecology: simulateEcology(state.ecology, elapsedDays) });
     }
+    weatherTransitionElapsed = Math.min(WEATHER_TRANSITION_SECONDS, weatherTransitionElapsed + dt);
+    const lightningSample = lightningController.advance(dt, weatherType);
+    const accessibility = get(settings);
+    lightningStrength = accessibility.reduceFlashes || accessibility.reducedMotion ? 0 : lightningSample;
     const rescueWindow = Math.floor(player.simClock * 2);
     if (rescueWindow !== lastRescueWindow) {
       lastRescueWindow = rescueWindow;
@@ -1310,12 +1503,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       raftTravelDistance += Math.hypot(raftRuntime.x - beforeX, raftRuntime.z - beforeZ);
       player.x = raftRuntime.x; player.y = raftRuntime.y + 0.55; player.z = raftRuntime.z;
       player.yaw = raftRuntime.yaw - Math.PI; player.vx = raftRuntime.vx; player.vz = raftRuntime.vz;
-      player.swimming = false; player.diving = false; player.grounded = false;
+      player.swimming = false; player.diving = false; player.grounded = false; player.coyoteTime = 0;
       player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
       if (raftVisual) { raftVisual.position.set(raftRuntime.x, raftRuntime.y, raftRuntime.z); raftVisual.rotation.set(raftRuntime.roll, raftRuntime.yaw, raftRuntime.pitch, 'YXZ'); }
       if (raftTravelDistance >= 5500 && get(gameState).ending !== 'voyage') {
         const state = get(gameState);
-        gameState.patch({ ending: 'voyage', goals: { ...state.goals, voyage: true }, journal: { ...state.journal, entries: [...state.journal.entries, { day: islandDay, type: 'voyage', text: 'The raft reached harbor lights after a 5.5 km open-water crossing.', at: Date.now() }] } });
+        const journal = normalizeMysteryJournal(state.journal);
+        gameState.patch({ ending: 'voyage', goals: { ...state.goals, voyage: true }, journal: { ...journal, lastEnding: 'voyage', entries: [...journal.entries, { day: islandDay, type: 'voyage', text: 'The raft reached harbor lights after a 5.5 km open-water crossing.', at: Date.now() }] } });
+        recordRetentionEvent('ending', { ending: 'voyage' });
         gameState.notify('Harbor lights. You made the open-water crossing.', 'success');
       }
     } else {
@@ -1337,8 +1532,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       player.swimming = swimming;
       const speed = playerMoveSpeed({ swimming, diving: swimming && controls.crouch, sprinting: controls.sprint, crouching: controls.crouch });
       const response = swimming ? 2.2 : moving ? 10 : 7;
-      player.vx = lerp(player.vx, moveX * speed, clamp(dt * response, 0, 1));
-      player.vz = lerp(player.vz, moveZ * speed, clamp(dt * response, 0, 1));
+      const motionBlend = motionEaseFactor(dt, response);
+      player.vx = lerp(player.vx, moveX * speed, motionBlend);
+      player.vz = lerp(player.vz, moveZ * speed, motionBlend);
       player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
       player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
       const height = terrainHeight(player.x, player.z);
@@ -1346,20 +1542,32 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const landed = height > oceanAtPlayer.height + 0.15 ? height : oceanAtPlayer.height - 0.56;
       if (player.swimming) {
         player.diving = controls.crouch;
-        player.vy = lerp(player.vy, 0, dt * 2.2);
-        if (controls.jump) player.vy = Math.min(player.vy + 8.5 * dt, 3.8);
+        player.vy = lerp(player.vy, 0, motionEaseFactor(dt, 2.2));
+        if (controls.jump) {
+          player.vy = Math.min(player.vy + 8.5 * dt, 3.8);
+          input.consumeJumpBuffer();
+        }
         player.y += player.vy * dt;
-        player.y = lerp(player.y, player.diving ? oceanAtPlayer.height - 3.6 : oceanAtPlayer.height - 0.42, dt * 1.3);
+        const buoyancyBlend = motionEaseFactor(dt, 1.3);
+        player.y = lerp(player.y, player.diving ? oceanAtPlayer.height - 3.6 : oceanAtPlayer.height - 0.42, buoyancyBlend);
         player.y = clamp(player.y, -6.5, oceanAtPlayer.height + 0.2);
         player.oxygen = player.diving ? Math.max(0, player.oxygen - dt) : Math.min(45, player.oxygen + dt * 1.8);
         player.grounded = false;
+        player.coyoteTime = 0;
       } else {
         player.diving = false;
         player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
-        const groundMotion = stepGroundMotion(player, landed, { dt, jump: controls.jump });
+        const previouslyGrounded = player.grounded;
+        const impactVelocity = Math.max(0, -player.vy);
+        const groundMotion = stepGroundMotion(player, landed, { dt, jump: controls.jump, bufferedJump: controls.jumpBuffered });
+        if (groundMotion.jumped) input.consumeJumpBuffer();
         player.y = groundMotion.y;
         player.vy = groundMotion.vy;
         player.grounded = groundMotion.grounded;
+        player.coyoteTime = groundMotion.coyoteTime;
+        if (!previouslyGrounded && groundMotion.landed) {
+          dispatchFeedback('landing', { intensity: clamp(0.45 + impactVelocity / 10, 0.45, 1.25) });
+        }
       }
     }
     updateSettlers(dt);
@@ -1413,8 +1621,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         died = preset === 'hardcore' && vitals.health <= 0 && state.ending !== 'death';
         return { ...state, day: islandDay, clock: player.simClock, vitals, goals: { ...state.goals, firstNight: state.goals.firstNight || firstNight }, ending: died ? 'death' : state.ending, player: { ...state.player, x: player.x, y: player.y, z: player.z, heading: ((player.yaw * 180 / Math.PI) % 360 + 360) % 360, swimming: player.swimming, diving: player.diving, grounded: player.grounded, oxygen: player.oxygen, bodyTemp } };
       });
-      if (survivedNight) gameState.notify('First night survived. The island is yours to explore.', 'success');
-      if (died) gameState.notify('Hardcore run ended. Export the journal before starting a new island.', 'warning');
+      if (survivedNight) {
+        recordRetentionEvent('first_night');
+        gameState.notify('First night survived. The island is yours to explore.', 'success');
+      }
+      if (died) {
+        recordRetentionEvent('ending', { ending: 'death' });
+        gameState.notify('Hardcore run ended. Export the journal before starting a new island.', 'warning');
+      }
     }
     const halfHour = Math.floor(player.simClock * 2);
     if (halfHour !== lastRescueWindow) {
@@ -1433,6 +1647,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       discoverNearby();
       updateActionHint();
     }
+    input.advance(dt);
   }
 
   function moveCameraSafely(smoothing, delta, clearance) {
@@ -1445,20 +1660,66 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     camera.position.set(safeFloor.x, safeFloor.y, safeFloor.z);
   }
 
+  function updateCameraMotionVector(delta) {
+    cameraCurrentForward.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    if (!hasCameraHistory) {
+      previousCameraPosition.copy(camera.position);
+      previousCameraQuaternion.copy(camera.quaternion);
+      cameraMotionVector.set(0, 0);
+      hasCameraHistory = true;
+      return cameraMotionVector;
+    }
+    cameraPreviousForward.set(0, 0, -1).applyQuaternion(previousCameraQuaternion);
+    cameraRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+    cameraUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+    cameraPositionDelta.copy(camera.position).sub(previousCameraPosition);
+    cameraDirectionDelta.copy(cameraCurrentForward).sub(cameraPreviousForward);
+    const frameScale = clamp(Math.max(0, Number(delta) || 0) * 60, 0.25, 2);
+    cameraMotionVector.set(
+      clamp((cameraDirectionDelta.dot(cameraRight) * 0.28 - cameraPositionDelta.dot(cameraRight) * 0.0015) * frameScale, -0.035, 0.035),
+      clamp((cameraDirectionDelta.dot(cameraUp) * 0.28 - cameraPositionDelta.dot(cameraUp) * 0.0015) * frameScale, -0.035, 0.035)
+    );
+    previousCameraPosition.copy(camera.position);
+    previousCameraQuaternion.copy(camera.quaternion);
+    return cameraMotionVector;
+  }
+
   function render(_alpha, delta) {
-    const lighting = skyLighting(player.simClock, islandDay + 40, -12);
+    const targetLighting = skyLighting(player.simClock, islandDay + 40, -12, weatherType, lightningStrength);
+    const lighting = weatherTransitionElapsed >= WEATHER_TRANSITION_SECONDS
+      ? targetLighting
+      : blendSkyLighting(
+        skyLighting(player.simClock, islandDay + 40, -12, weatherTransitionFrom, lightningStrength),
+        targetLighting,
+        weatherTransitionElapsed / WEATHER_TRANSITION_SECONDS
+      );
     const horizontal = Math.cos(lighting.sun.elevation);
     sky.sun.position.set(Math.sin(lighting.sun.azimuth) * horizontal * 420, Math.sin(lighting.sun.elevation) * 420, Math.cos(lighting.sun.azimuth) * horizontal * 420);
     sky.sun.intensity = lighting.sunIntensity;
-    sky.sun.color.set(lighting.twilight > 0.35 ? '#ffd1a1' : '#fff4dc');
+    sky.sun.color.set(lighting.sunColor);
     sky.hemisphere.intensity = lighting.ambient;
     sky.disc.visible = lighting.sun.elevation > -0.02;
     scene.fog.color.set(lighting.fogColor);
+    scene.fog.density = lighting.fogDensity;
     scene.background.set(lighting.skyHorizon);
+    updateSkyPalette(sky, lighting);
+    updateResourceHighlight(player.elapsed);
+    const signalDaylight = daylightAt(player.simClock, islandDay + 40, -12);
+    signalGlint.visible = signalGlintAimed && weatherType !== 'storm' && weatherType !== 'squall' && signalDaylight > 0.08;
+    if (signalGlint.visible) {
+      const x = player.x + signalGlintDirection.x * 80;
+      const z = player.z + signalGlintDirection.z * 80;
+      signalGlint.position.set(x, Math.max(player.y + signalGlintDirection.y * 80, terrainHeight(x, z) + 3), z);
+      const accessibility = get(settings);
+      if (!accessibility.reducedMotion && !accessibility.reduceFlashes) signalGlint.scale.setScalar(0.96 + 0.08 * Math.sin(player.elapsed * TAU / 0.8));
+      else signalGlint.scale.setScalar(1);
+    }
     water.material.uniforms.uTime.value = player.elapsed;
     water.material.uniforms.uWaveScale.value = weatherForcing(weatherType).waveScale;
     water.material.uniforms.uSunDirection.value.copy(sky.sun.position).normalize();
     water.material.uniforms.uDaylight.value = lighting.daylight;
+    water.material.uniforms.uFogColor.value.set(lighting.fogColor);
+    water.material.uniforms.uFogDensity.value = lighting.fogDensity;
     updateClouds(clouds, delta);
     const wind = weatherForcing(weatherType).wind;
     updateFoliage(foliage, player.elapsed, wind);
@@ -1473,7 +1734,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     wreck.rotation.z = Math.sin(player.elapsed * 0.8) * 0.018;
     if (fireGroup) {
       const fire = get(gameState).fire;
-      const flicker = Math.sin(player.elapsed * 14.5) * 0.12 + Math.sin(player.elapsed * 8.1) * 0.08;
+      const accessibility = get(settings);
+      const flicker = accessibility.reducedMotion || accessibility.reduceFlashes ? 0 : Math.sin(player.elapsed * 14.5) * 0.12 + Math.sin(player.elapsed * 8.1) * 0.08;
       fireGroup.visible = Boolean(fire?.lit || (fire?.embers || 0) > 0.03);
       fireGroup.userData.flame.scale.set(0.9 + flicker, 0.78 + Math.abs(flicker) * 1.6, 0.9 + flicker);
       fireGroup.userData.flame.material.opacity = fire?.lit ? 0.68 + Math.abs(flicker) : 0.16;
@@ -1482,30 +1744,75 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const yaw = player.yaw;
     const pitch = player.pitch;
     if (player.firstPerson) {
-      target.set(player.x, player.y + 1.57, player.z);
-      cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * 0.06, player.y + 1.57 + Math.sin(pitch), player.z + Math.cos(yaw) * Math.cos(pitch) * 0.06);
+      const pose = firstPersonCameraPose(player, yaw, pitch);
+      const swaySettings = get(settings);
+      const swayStrength = swaySettings.reducedMotion ? 0 : clamp((Number(swaySettings.cameraSway) || 0) / 100, 0, 1);
+      const locomotion = clamp(Math.hypot(player.vx, player.vz) / 2.4, 0, 1);
+      pose.position.x += Math.sin(player.stepPhase) * 0.025 * swayStrength * locomotion;
+      pose.position.y += Math.abs(Math.sin(player.stepPhase * 0.5)) * 0.014 * swayStrength * locomotion;
+      pose.lookAt.y += Math.sin(player.stepPhase) * 0.01 * swayStrength * locomotion;
+      target.set(pose.target.x, pose.target.y, pose.target.z);
+      cameraPosition.set(pose.position.x, pose.position.y, pose.position.z);
       moveCameraSafely(18, delta, 0.48);
-      camera.lookAt(target.x + Math.sin(yaw) * 12, target.y + Math.sin(pitch) * 9, target.z - Math.cos(yaw) * 12);
+      cameraShakeTarget.set(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
+      camera.lookAt(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
     } else {
       target.set(player.x, player.y + 1.28, player.z);
       cameraPosition.set(player.x - Math.sin(yaw) * Math.cos(pitch) * cameraDistance, player.y + 2.1 + Math.sin(pitch) * cameraDistance, player.z + Math.cos(yaw) * Math.cos(pitch) * cameraDistance);
       moveCameraSafely(6.5, delta, 0.52);
       cameraLook.lerp(target, 1 - Math.exp(-delta * 8));
+      cameraShakeTarget.copy(cameraLook);
       camera.lookAt(cameraLook);
     }
-    camera.fov = lerp(camera.fov, player.swimming ? 64 : 59, 1 - Math.exp(-delta * 2));
+    const accessibility = get(settings);
+    const requestedFov = clamp((Number(accessibility.fieldOfView) || 60) + (player.swimming ? 4 : 0), 50, 100);
+    camera.fov = lerp(camera.fov, requestedFov, 1 - Math.exp(-delta * 2));
     camera.updateProjectionMatrix();
+    const baseCameraPosition = cameraBasePosition.copy(camera.position);
+    const baseCameraQuaternion = cameraBaseQuaternion.copy(camera.quaternion);
+    const feedbackSample = feedback.sample();
+    const shakeStrength = accessibility.reducedMotion ? 0 : clamp((Number(accessibility.shakeStrength) || 0) / 100, 0, 1);
+    if (shakeStrength > 0 && feedbackSample.trauma > 0) {
+      const viewDistance = camera.position.distanceTo(cameraShakeTarget);
+      const viewHeight = 2 * viewDistance * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+      const viewWidth = viewHeight * camera.aspect;
+      cameraShakeOffset.set(
+        feedbackSample.shakeX * viewWidth * feedbackSample.screenFraction * shakeStrength,
+        feedbackSample.shakeY * viewHeight * feedbackSample.screenFraction * shakeStrength,
+        0
+      ).applyQuaternion(camera.quaternion);
+      camera.position.add(cameraShakeOffset);
+      const safeShakenPosition = keepCameraAboveGround(camera.position, terrainHeight, player.firstPerson ? 0.48 : 0.52);
+      camera.position.set(safeShakenPosition.x, safeShakenPosition.y, safeShakenPosition.z);
+      const roll = feedbackSample.shakeRoll * feedbackSample.screenFraction * 1.2 * shakeStrength;
+      cameraShakeRotation.setFromAxisAngle(cameraRollAxis, roll);
+      camera.quaternion.multiply(cameraShakeRotation);
+      camera.updateMatrixWorld();
+    }
     sky.sky.position.copy(camera.position);
     sky.disc.position.copy(sky.sun.position).normalize().multiplyScalar(500).add(camera.position);
     water.position.set(player.x, currentTide, player.z);
     water.material.uniforms.uCameraPosition.value.copy(camera.position);
+    const motionVector = updateCameraMotionVector(delta);
+    const motionBlur = accessibility.reducedMotion || !accessibility.motionBlur ? 0 : 0.62;
     renderer.info.reset();
-    postFx.render(scene, camera, selectedTheme);
+    try {
+      postFx.render(scene, camera, lighting, selectedTheme, qualityGovernor.quality, { strength: motionBlur, vector: motionVector });
+    } finally {
+      camera.position.copy(baseCameraPosition);
+      camera.quaternion.copy(baseCameraQuaternion);
+      camera.updateMatrixWorld();
+    }
   }
 
   function resize() {
     const width = Math.max(1, canvas.clientWidth || window.innerWidth);
     const height = Math.max(1, canvas.clientHeight || window.innerHeight);
+    const nextPixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
+    if (Math.abs(nextPixelRatio - basePixelRatio) > 0.001) {
+      basePixelRatio = nextPixelRatio;
+      renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(qualityGovernor.quality));
+    }
     renderer.setSize(width, height, false);
     postFx.setSize(width, height, basePixelRatio * renderScaleForQuality(qualityGovernor.quality));
     camera.aspect = width / height;
@@ -1519,9 +1826,36 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const loop = createFixedLoop({
     update: tick,
     render,
+    beforeFrame: (realDelta) => {
+      const feedbackFrame = feedback.advance(realDelta);
+      feedbackFrameScale = feedbackFrame.frameScale;
+      input.poll();
+    },
+    getTimeScale: () => hostPaused ? 0 : get(settings).reducedMotion ? 1 : feedback.sample().timeScale,
+    getFrameTimeScale: () => get(settings).reducedMotion ? 1 : feedbackFrameScale,
     onStats: (stats) => {
-      const currentQuality = qualityGovernor.sample(stats.frameTime, 1);
-      onStats({ ...stats, quality: currentQuality, drawCalls: renderer.info.render.calls, triangles: renderer.info.render.triangles, heap: performance.memory?.usedJSHeapSize ?? null });
+      const currentQuality = qualityGovernor.sample(stats.frameTime, stats.sampleSeconds);
+      let instancedMeshes = 0;
+      let batchedInstances = 0;
+      scene.traverse((object) => {
+        if (!object.isInstancedMesh || !object.visible) return;
+        instancedMeshes += 1;
+        batchedInstances += object.count;
+      });
+      onStats({
+        ...stats,
+        quality: currentQuality,
+        drawCalls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        instancedMeshes,
+        batchedInstances,
+        availableResources: resources.reduce((total, node) => total + Number(node.userData.available), 0),
+        visibleSettlers: settlerActors.reduce((total, actor) => total + Number(actor.group.visible), 0),
+        gpuGeometries: renderer.info.memory.geometries,
+        gpuTextures: renderer.info.memory.textures,
+        gpuPrograms: renderer.info.programs?.length ?? 0,
+        heap: performance.memory?.usedJSHeapSize ?? null
+      });
     }
   });
   loop.start();
@@ -1541,6 +1875,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     setGameController(null);
     gameState.patch({ gameReady: false });
     characterAnimator?.mixer.stopAllAction();
+    gltfAssets.dispose();
     postFx.dispose();
     disposeSceneResources(scene);
     renderer.dispose();

@@ -1,0 +1,28 @@
+appId: com.castawayisle.desktop
+productName: Castaway Isle
+asar: true
+npmRebuild: false
+directories:
+  output: release/electron
+  buildResources: desktop/resources
+files:
+  - desktop/**/*
+  - package.json
+extraResources:
+  - from: build
+    to: web
+    filter:
+      - '**/*'
+linux:
+  category: Game
+  icon: desktop/resources/icon.png
+  target:
+    - target: dir
+      arch:
+        - x64
+win:
+  icon: desktop/resources/icon.ico
+  target:
+    - target: dir
+      arch:
+        - x64

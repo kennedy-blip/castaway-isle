@@ -1,0 +1,19 @@
+{
+  "nav.cloud": "Cloud",
+  "nav.cloudTitle": "Open cloud backup and community scores",
+  "nav.access": "Access",
+  "nav.accessTitle": "Accessibility settings — available before the intro",
+  "nav.download": "Download",
+  "language.title": "Language",
+  "language.description": "Choose a language for the interface text that has been translated so far.",
+  "language.english": "English",
+  "language.swahili": "Kiswahili",
+  "language.note": "More text is still in English. Translation coverage is shown in the project release notes.",
+  "intro.day": "DAY ONE · FIRST LIGHT",
+  "intro.title": "Cast away.",
+  "intro.body": "A beacon blinked once beyond the surf. Then the sea went quiet.",
+  "intro.skip": "TAP OR PRESS ANY KEY TO SKIP",
+  "hud.day": "DAY",
+  "audio.on": "SOUND ON",
+  "audio.off": "SOUND OFF"
+}
