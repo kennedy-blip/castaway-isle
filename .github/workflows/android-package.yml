@@ -55,7 +55,17 @@ jobs:
           cmdline-tools-version: '11076708'
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - name: Synchronize Capacitor Android assets
-        run: npx cap sync android
+        shell: bash
+        run: |
+          set +e
+          npx cap sync android 2>&1 | tee /tmp/castaway-capacitor-sync.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            detail="$(tail -c 1600 /tmp/castaway-capacitor-sync.log | tr '\r\n' '  ' | sed 's/%/%25/g;s/::/%3A%3A/g')"
+            echo "::error title=Capacitor Android sync failed::$detail"
+            exit "$status"
+          fi
       - name: Build installable debug APK for CI and preview testing
         run: |
           chmod +x android/gradlew
