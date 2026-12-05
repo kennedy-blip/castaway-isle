@@ -21,6 +21,7 @@ import { LANDMARKS } from './landmarks.js';
 import { createPostProcessor, createQualityGovernor, renderScaleForQuality } from './postfx.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { playerMoveSpeed, selectHumanMotion } from './humanMotion.js';
+import { stepGroundMotion } from './groundMotion.js';
 import { createHumanAnimator } from './humanAnimation.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
 import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
@@ -1296,9 +1297,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       } else {
         player.diving = false;
         player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
-        if (controls.jump && player.grounded) { player.vy = 6.5; player.grounded = false; }
-        if (!player.grounded) { player.vy -= 18 * dt; player.y += player.vy * dt; }
-        if (player.y <= landed) { player.y = landed; player.vy = 0; player.grounded = true; }
+        const groundMotion = stepGroundMotion(player, landed, { dt, jump: controls.jump });
+        player.y = groundMotion.y;
+        player.vy = groundMotion.vy;
+        player.grounded = groundMotion.grounded;
       }
     }
     player.stepPhase += moving ? dt * (controls.sprint ? 12 : 7) : dt * 1.4;
