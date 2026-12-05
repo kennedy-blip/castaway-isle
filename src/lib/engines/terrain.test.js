@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createTerrain, createTerrainGeometry } from './terrain.js';
+import { createTerrain, createTerrainGeometry, terrainSurfaceHeightAt } from './terrain.js';
+import { islandHeightAt } from './noise.js';
 
 test('terrain detail maps are tiled, color-managed and paired with a normal map', (t) => {
   const terrain = createTerrain(41041);
@@ -44,4 +45,28 @@ test('procedural terrain geometry is deterministic for a fixed seed', (t) => {
   assert.deepEqual(Array.from(first.attributes.position.array), Array.from(second.attributes.position.array));
   assert.deepEqual(Array.from(first.attributes.color.array), Array.from(second.attributes.color.array));
   assert.ok(first.attributes.normal.count > 1000);
+});
+
+test('terrain height sampling follows the rendered triangle surface exactly', (t) => {
+  const geometry = createTerrainGeometry(41041, 32, 820);
+  t.after(() => geometry.dispose());
+  const { extent, step, segments, seed } = geometry.userData;
+  const position = geometry.attributes.position;
+  const stride = segments + 1;
+  const half = extent / 2;
+  const samplePoint = (cellX, cellZ, u, v) => ({
+    x: -half + (cellX + u) * step,
+    z: -half + (cellZ + v) * step
+  });
+  const h = (x, z) => position.getY(z * stride + x);
+
+  const lowerTriangle = samplePoint(10, 13, 0.2, 0.3);
+  const lowerExpected = h(10, 13) + 0.2 * (h(11, 13) - h(10, 13)) + 0.3 * (h(10, 14) - h(10, 13));
+  const upperTriangle = samplePoint(17, 18, 0.75, 0.5);
+  const upperExpected = 0.25 * h(17, 19) + 0.25 * h(18, 19) + 0.5 * h(18, 18);
+
+  assert.ok(Math.abs(terrainSurfaceHeightAt(geometry, lowerTriangle.x, lowerTriangle.z) - lowerExpected) < 1e-6);
+  assert.ok(Math.abs(terrainSurfaceHeightAt(geometry, upperTriangle.x, upperTriangle.z) - upperExpected) < 1e-6);
+  assert.equal(terrainSurfaceHeightAt(geometry, -half, -half), h(0, 0));
+  assert.equal(terrainSurfaceHeightAt(geometry, extent, extent), islandHeightAt(extent, extent, seed), 'outside the mesh falls back to the continuous seabed height');
 });

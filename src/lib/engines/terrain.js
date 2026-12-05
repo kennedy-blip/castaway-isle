@@ -145,8 +145,35 @@ export function createTerrainGeometry(seed = 41, segments = 256, extent = 820) {
   }
   geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geometry.computeBoundingSphere();
-  geometry.userData = { extent, step, seed };
+  geometry.userData = { extent, step, seed, segments };
   return geometry;
+}
+
+export function terrainSurfaceHeightAt(geometry, x, z) {
+  const { extent, step, seed, segments } = geometry?.userData || {};
+  const fallbackSeed = Number.isFinite(seed) ? seed : 41;
+  const position = geometry?.attributes?.position;
+  if (!position || !Number.isFinite(extent) || !Number.isFinite(step) || !Number.isFinite(segments) || step <= 0 || segments < 1) {
+    return islandHeightAt(x, z, fallbackSeed);
+  }
+
+  const halfExtent = extent / 2;
+  if (x < -halfExtent || x > halfExtent || z < -halfExtent || z > halfExtent) return islandHeightAt(x, z, fallbackSeed);
+  const gridX = (x + halfExtent) / step;
+  const gridZ = (z + halfExtent) / step;
+  const cellX = Math.min(segments - 1, Math.max(0, Math.floor(gridX)));
+  const cellZ = Math.min(segments - 1, Math.max(0, Math.floor(gridZ)));
+  const u = Math.min(1, Math.max(0, gridX - cellX));
+  const v = Math.min(1, Math.max(0, gridZ - cellZ));
+  const stride = segments + 1;
+  const height = (column, row) => position.getY(row * stride + column);
+  const h00 = height(cellX, cellZ);
+  const h10 = height(cellX + 1, cellZ);
+  const h01 = height(cellX, cellZ + 1);
+  const h11 = height(cellX + 1, cellZ + 1);
+
+  if (u + v <= 1) return h00 + u * (h10 - h00) + v * (h01 - h00);
+  return (1 - u) * h01 + (u + v - 1) * h11 + (1 - v) * h10;
 }
 
 export function createTerrain(seed = 41) {
