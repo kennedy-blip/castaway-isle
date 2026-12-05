@@ -4,11 +4,37 @@
   import { theme, themes } from '#stores/theme';
   import { role, roles } from '#stores/role';
   import { settings } from '#stores/settings';
+  import { localeTag, translate } from '#lib/i18n/index.js';
+  import { ACCESSIBILITY_COLOR_PALETTES, ACCESSIBILITY_HIGH_CONTRAST_PALETTE } from '#engines/accessibility.js';
   import { uiState } from '#stores/ui';
   let themeMenu = false;
   let roleMenu = false;
   $: roleInfo = roles.find((item) => item.id === $role) || roles[0];
   $: themeInfo = themes.find((item) => item.id === $theme) || themes[0];
+  $: if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.lang = localeTag($settings.locale);
+    const palette = $settings.highContrast
+      ? ACCESSIBILITY_HIGH_CONTRAST_PALETTE
+      : ACCESSIBILITY_COLOR_PALETTES[$settings.colorPalette] || ACCESSIBILITY_COLOR_PALETTES.standard;
+    root.dataset.colorPalette = $settings.colorPalette || 'standard';
+    root.dataset.highContrast = String(Boolean($settings.highContrast));
+    root.dataset.reducedMotion = String(Boolean($settings.reducedMotion));
+    const uiScale = Math.max(0.8, Math.min(2, Number($settings.uiScale) / 100 || 1));
+    root.style.setProperty('--ui-scale', String(uiScale));
+    root.style.setProperty('--ui-viewport-width', `${100 / uiScale}%`);
+    root.style.setProperty('--ui-viewport-height', `${100 / uiScale}%`);
+    root.style.setProperty('--caption-scale', String(Math.max(0.8, Math.min(2, Number($settings.captionSize) / 100 || 1))));
+    root.style.setProperty('--caption-lines', String(Math.max(1, Math.min(3, Number($settings.captionLines) || 2))));
+    root.style.setProperty('--accessibility-accent', palette.accent);
+    root.style.setProperty('--accessibility-vital-health', palette.health);
+    root.style.setProperty('--accessibility-vital-food', palette.food);
+    root.style.setProperty('--accessibility-vital-water', palette.water);
+    root.style.setProperty('--accessibility-vital-energy', palette.energy);
+    root.style.setProperty('--accessibility-warning', palette.warning);
+    root.style.setProperty('--accessibility-critical', palette.critical);
+    root.style.setProperty('--accessibility-landmark', palette.landmark);
+  }
 
   function setTheme(id) { theme.set(id); themeMenu = false; }
   function selectRole(id) {
@@ -49,6 +75,8 @@
     </div>
 
     <div class="header-actions">
+      <button class="header-chip cloud-chip" aria-label={translate($settings.locale, 'nav.cloudTitle')} title={translate($settings.locale, 'nav.cloudTitle')} on:click={() => openDrawer('cloud')}><span aria-hidden="true">☁</span><span>{translate($settings.locale, 'nav.cloud')}</span></button>
+      <button class="header-chip accessibility-chip" aria-label={translate($settings.locale, 'nav.accessTitle')} title={translate($settings.locale, 'nav.accessTitle')} on:click={() => openDrawer('accessibility')}><span aria-hidden="true">◉</span><span>{translate($settings.locale, 'nav.access')}</span></button>
       <div class="header-menu-wrap">
         <button class="header-chip theme-chip" on:click={() => { themeMenu = !themeMenu; roleMenu = false; }} aria-expanded={themeMenu}><i style={`--chip-accent:${themeInfo.accent}`}></i><span>{themeInfo.label}</span><b>⌄</b></button>
         {#if themeMenu}
@@ -72,7 +100,7 @@
         {/if}
       </div>
       <button class="header-chip sensor-chip" on:click={() => openDrawer('gatekeeper')} aria-label="Sensor permission gatekeeper" title="Sensors & permissions"><span>⌁</span><span class="sensor-dot"></span></button>
-      <button class="header-chip download-chip" on:click={() => openDrawer('download')}><span class="download-icon">↓</span><span>Download</span></button>
+      <button class="header-chip download-chip" on:click={() => openDrawer('download')}><span class="download-icon">↓</span><span>{translate($settings.locale, 'nav.download')}</span></button>
     </div>
   </header>
   {#if themeMenu || roleMenu}

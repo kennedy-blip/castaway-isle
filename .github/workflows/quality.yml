@@ -32,6 +32,14 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run API contract tests
+        run: python -m unittest discover -s tests -v
+
       - name: Run engine regression tests
         run: npm run test:engines
 

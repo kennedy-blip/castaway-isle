@@ -1,6 +1,8 @@
 import { get } from 'svelte/store';
 import { gameState } from '../stores/game.js';
-import { settings } from '../stores/settings.js';
+import { migrateMysteryProgress } from '../engines/mystery.js';
+import { reconcileRetentionProgress } from '../engines/retention.js';
+import { mergeAccessibleSettings, settings } from '../stores/settings.js';
 import { theme } from '../stores/theme.js';
 import { role } from '../stores/role.js';
 
@@ -59,10 +61,22 @@ export async function downloadSave(extra = {}) {
 }
 
 export async function importSaveFile(file) {
-  const payload = restore(JSON.parse(await file.text()));
+  return importSavePayload(JSON.parse(await file.text()));
+}
+
+export function importSavePayload(serializedPayload) {
+  const payload = restore(serializedPayload);
   if (payload.format !== 'CASTAWAY-ISLE-SAVE' || !payload.game) throw new Error('This is not a Castaway Isle save file.');
-  gameState.set({ ...get(gameState), ...payload.game, gameReady: true });
-  if (payload.settings) settings.set({ ...get(settings), ...payload.settings });
+  gameState.set({
+    ...get(gameState),
+    ...reconcileRetentionProgress(migrateMysteryProgress(payload.game)),
+    gameReady: true
+  });
+  if (payload.settings) {
+    const prefersReducedMotion = typeof window !== 'undefined'
+      && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+    settings.set(mergeAccessibleSettings(get(settings), payload.settings, prefersReducedMotion));
+  }
   if (payload.theme) theme.set(payload.theme);
   if (payload.role) role.set(payload.role);
   return payload;

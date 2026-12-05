@@ -1,10 +1,13 @@
 <script>
-  import { onMount } from 'svelte';
-  import { gameState, performanceState } from '#stores/game';
+  import { createEventDispatcher, onMount } from 'svelte';
+  import { get } from 'svelte/store';
+  import { gameController, gameState, performanceState } from '#stores/game';
   import { uiState } from '#stores/ui';
   import { settings } from '#stores/settings';
+  const dispatch = createEventDispatcher();
   let canvas;
   let runtime;
+  let portalBridge;
   let vaultStop;
   let failure = '';
 
@@ -24,8 +27,19 @@
             if (action === 'escape') uiState.update((state) => ({ ...state, drawer: null, modal: null }));
             if (action === 'camera') { settings.update((current) => ({ ...current, firstPerson: Boolean(value) })); gameState.notify('Camera view changed.', 'info'); }
           },
-          onStats: (stats) => performanceState.set(stats)
+          onStats: (stats) => performanceState.set(stats),
+          onFeedback: (feedback) => dispatch('feedback', feedback)
         });
+        const { createPortalBridge } = await import('#engines/portalBridge.js');
+        if (cancelled) { runtime?.destroy(); return; }
+        portalBridge = createPortalBridge({
+          windowRef: window,
+          documentRef: document,
+          onPause: () => get(gameController)?.setPaused?.(true),
+          onResume: () => get(gameController)?.setPaused?.(false)
+        });
+        portalBridge.loadingFinished();
+        portalBridge.startGameplay();
       } catch (error) {
         console.error('Unable to start the island renderer', error);
         failure = 'This browser could not start the 3D world. Try a current browser with WebGL enabled.';
@@ -33,6 +47,7 @@
     })();
     return () => {
       cancelled = true;
+      portalBridge?.destroy();
       runtime?.destroy();
       vaultStop?.();
     };

@@ -56,9 +56,9 @@
   .orb-mark{position:relative;font-size:26px;color:#e6fff0;text-shadow:0 0 15px rgba(255,255,255,.85)}
   .module-bubble{width:48px;height:48px;left:11px;bottom:11px;opacity:0;pointer-events:none;transform:translate(var(--x),var(--y)) scale(.72);transition:opacity .18s,transform .34s cubic-bezier(.16,1.2,.3,1);transition-delay:var(--delay);filter:none;background:radial-gradient(circle at 32% 24%,rgba(140,234,204,.94),rgba(28,93,89,.97) 75%);border-color:rgba(199,255,235,.52);font-size:17px}
   .module-bubble span{filter:none;line-height:1}
-  .module-bubble small{position:absolute;left:50%;top:100%;transform:translate(-50%,4px);white-space:nowrap;background:rgba(5,19,21,.74);border:1px solid rgba(255,255,255,.12);border-radius:9px;padding:4px 7px;font-size:8px;color:#f2f4ea;opacity:0;transition:opacity .15s}
+  .module-bubble small{position:absolute;left:50%;top:100%;transform:translate(-50%,4px);white-space:nowrap;background:rgba(5,19,21,.94);border:1px solid rgba(255,255,255,.22);border-radius:9px;padding:4px 7px;font-size:8px;color:#f2f4ea;opacity:0;transition:opacity .15s}
   .module-bubble:hover small{opacity:1}
   .orb-dock.open .module-bubble{opacity:1;pointer-events:auto;transform:translate(var(--x),var(--y)) scale(1)}
-  .dock-caption{position:absolute;left:17px;bottom:-17px;font-size:7px;font-weight:700;letter-spacing:.18em;color:rgba(243,248,239,.58);filter:none}
+  .dock-caption{position:absolute;left:11px;bottom:-19px;padding:4px 7px;border-radius:8px;background:rgba(5,19,21,.9);font-size:7px;font-weight:700;letter-spacing:.18em;color:#f3f8ef;filter:none}
   @media(max-width:620px){.orb-dock{left:12px;bottom:13px;transform:scale(.9);transform-origin:left bottom}.module-bubble small{display:none}}
 </style>

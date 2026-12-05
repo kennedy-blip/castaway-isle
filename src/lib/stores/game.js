@@ -1,13 +1,16 @@
 import { writable } from 'svelte/store';
+import { DEFAULT_MYSTERY_JOURNAL } from '../engines/mystery.js';
+import { createRetentionState } from '../engines/retention.js';
 
 export const gameController = writable(null);
-export const performanceState = writable({ fps: 0, frameTime: 0, drawCalls: 0, triangles: 0, heap: null, quality: 'balanced' });
+export const performanceState = writable({ fps: 0, frameTime: 0, frameTimePeak: 0, drawCalls: 0, triangles: 0, instancedMeshes: 0, batchedInstances: 0, availableResources: 0, visibleSettlers: 0, gpuGeometries: 0, gpuTextures: 0, gpuPrograms: 0, heap: null, quality: 'balanced' });
 export function setGameController(controller) { gameController.set(controller); }
 
 const initialState = {
   day: 1,
   clock: 6.1,
   weather: 'clear',
+  wildlifeAlert: false,
   preset: 'castaway',
   tide: 0.15,
   player: { x: 0, y: 0, z: 235, heading: 0, swimming: false, grounded: true, bodyTemp: 36.8, oxygen: 45 },
@@ -34,7 +37,8 @@ const initialState = {
   ecology: { fish: 180, crab: 86, boar: 28, bird: 72, shark: 8, plants: 0.75, day: 1 },
   discovered: [],
   metSettlers: [],
-  journal: { notes: '', entries: [], screenshots: [] },
+  journal: { notes: '', entries: [], screenshots: [], ...DEFAULT_MYSTERY_JOURNAL },
+  retention: createRetentionState(),
   goals: { fire: false, water: false, shelter: false, firstNight: false, landmarks: 0, signal: false, voyage: false },
   activeModule: null,
   activeAction: { label: 'Gather', icon: '✦', kind: 'gather', enabled: true },

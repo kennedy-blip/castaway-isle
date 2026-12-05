@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { Readable } from 'node:stream';
-import { createBootstrapApk, APP_NOTICE } from '#engines/apkStreamGenerator.js';
+import { createBootstrapArchive, APP_NOTICE } from '#engines/apkStreamGenerator.js';
 
 export const prerender = false;
 
@@ -12,7 +12,7 @@ const CHECKSUM_PATH = resolve(process.cwd(), 'public/downloads/castaway-isle.apk
 
 async function headersFor(request, source, size, checksum, filename) {
   return {
-    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Type': source === 'bootstrap' ? 'application/zip' : 'application/vnd.android.package-archive',
     'Content-Disposition': `attachment; filename="${filename}"`,
     'Content-Length': String(size),
     'Cache-Control': source === 'ci-signed' ? 'public, max-age=3600' : 'no-store',
@@ -41,8 +41,8 @@ export async function GET({ request, url }) {
     const headers = await headersFor(request, 'ci-signed', artifact.info.size, artifact.checksum || 'see checksum sidecar', 'castaway-isle.apk');
     return new Response(stream, { status: 200, headers });
   }
-  const fallback = await createBootstrapApk({ origin: url.origin });
-  const headers = await headersFor(request, 'bootstrap', fallback.size, fallback.sha256, 'castaway-isle-bootstrap.apk');
+  const fallback = await createBootstrapArchive({ origin: url.origin });
+  const headers = await headersFor(request, 'bootstrap', fallback.size, fallback.sha256, 'castaway-isle-bootstrap.zip');
   return new Response(fallback.blob.stream(), { status: 200, headers });
 }
 
@@ -52,8 +52,8 @@ export async function HEAD({ request, url }) {
     const headers = await headersFor(request, 'ci-signed', artifact.info.size, artifact.checksum || 'see checksum sidecar', 'castaway-isle.apk');
     return new Response(null, { status: 200, headers });
   }
-  const fallback = await createBootstrapApk({ origin: url.origin });
-  const headers = await headersFor(request, 'bootstrap', fallback.size, fallback.sha256, 'castaway-isle-bootstrap.apk');
+  const fallback = await createBootstrapArchive({ origin: url.origin });
+  const headers = await headersFor(request, 'bootstrap', fallback.size, fallback.sha256, 'castaway-isle-bootstrap.zip');
   return new Response(null, { status: 200, headers });
 }
 

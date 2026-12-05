@@ -1,5 +1,8 @@
 import { get, writable } from 'svelte/store';
 import { sensorState } from './sensors.js';
+import { settings } from './settings.js';
+import { JUMP_BUFFER_SECONDS } from '../engines/groundMotion.js';
+import { normalizeInputBindings } from '../engines/inputBindings.js';
 
 export const inputState = writable({
   moveX: 0,
@@ -9,6 +12,7 @@ export const inputState = writable({
   sprint: false,
   crouch: false,
   jump: false,
+  jumpBuffered: false,
   interact: false,
   use: false,
   drop: false,
@@ -18,51 +22,101 @@ export const inputState = writable({
   pointerLocked: false
 });
 
+const HOLD_ACTIONS = ['sprint', 'crouch'];
+const LOOK_SENSITIVITY_DEFAULT = 0.0028;
+const GAMEPAD_LOOK_STEP_DEFAULT = 0.024;
+const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
+
 export function createInputRouter(canvas, onAction = () => {}) {
   const keys = new Set();
   const state = {
     moveX: 0, moveY: 0, lookX: 0, lookY: 0,
-    sprint: false, crouch: false, jump: false, interact: false,
+    sprint: false, crouch: false, jump: false, jumpBuffered: false, interact: false,
     use: false, drop: false, hotbar: 0, journal: false, firstPerson: false,
-    pointerLocked: false, lookSensitivity: 0.0028
+    pointerLocked: false, lookSensitivity: LOOK_SENSITIVITY_DEFAULT
   };
+  let preferences = get(settings);
+  let bindings = normalizeInputBindings(preferences.inputBindings);
+  let detachSettings = () => {};
+  const unsubscribeSettings = settings.subscribe((value) => {
+    preferences = value;
+    bindings = normalizeInputBindings(value.inputBindings);
+    state.lookSensitivity = clamp(Number(value.lookSensitivity) || LOOK_SENSITIVITY_DEFAULT, 0.001, 0.01);
+  });
+  detachSettings = unsubscribeSettings;
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
   let touchStick = null;
   let lastPublish = 0;
-  const emptyPadInput = () => ({ x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, jump: false, interact: false, use: false });
+  const emptyPadInput = () => ({ x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, crouch: false, jump: false, interact: false, use: false, drop: false });
   let padInput = emptyPadInput();
   let previousPadButtons = [];
   let lastTilt = null;
+  let jumpBufferRemaining = 0;
+  const toggled = { sprint: false, crouch: false };
 
+  const registerJumpPress = () => { jumpBufferRemaining = JUMP_BUFFER_SECONDS; };
+  const actionKeyDown = (action) => Boolean(bindings.keyboard[action] && keys.has(bindings.keyboard[action]));
+  const actionUsesToggle = (action) => preferences.holdModes?.[action] === 'toggle';
   const axis = (value = 0) => {
-    const magnitude = Math.abs(value);
-    if (magnitude <= 0.16) return 0;
-    return Math.sign(value) * Math.min(1, (magnitude - 0.16) / 0.84);
+    const deadzone = clamp(Number(preferences.gamepadDeadzone) || 0, 0, 0.45);
+    const magnitude = Math.abs(Number(value) || 0);
+    if (magnitude <= deadzone) return 0;
+    return Math.sign(value) * Math.min(1, (magnitude - deadzone) / (1 - deadzone));
   };
+  const gamepadButtonPressed = (gamepad, action) => {
+    const index = bindings.gamepad.buttons[action];
+    if (!Number.isInteger(index) || index < 0) return false;
+    const button = gamepad.buttons?.[index];
+    return Boolean(button?.pressed || Number(button?.value) > 0.55);
+  };
+  const gamepadButtonRising = (action) => {
+    const index = bindings.gamepad.buttons[action];
+    return Number.isInteger(index) && index >= 0 && gamepadButtonPressedCurrent[index] && !previousPadButtons[index];
+  };
+  let gamepadButtonPressedCurrent = [];
 
   const readGamepad = () => {
-    if (!navigator.getGamepads) { padInput = emptyPadInput(); return; }
-    const gamepad = Array.from(navigator.getGamepads() || []).find((item) => item?.connected);
+    const gamepads = globalThis.navigator?.getGamepads?.();
+    if (!gamepads) { padInput = emptyPadInput(); gamepadButtonPressedCurrent = []; return; }
+    const gamepad = Array.from(gamepads).find((item) => item?.connected);
     if (!gamepad) {
       padInput = emptyPadInput();
+      gamepadButtonPressedCurrent = [];
       previousPadButtons = [];
       return;
     }
-    const buttons = gamepad.buttons.map((button) => Boolean(button?.pressed || button?.value > 0.55));
-    const pressed = (index) => Boolean(buttons[index]);
-    const rising = (index) => pressed(index) && !previousPadButtons[index];
-    padInput = {
-      x: axis(gamepad.axes[0]), y: -axis(gamepad.axes[1]),
-      lookX: axis(gamepad.axes[2]), lookY: axis(gamepad.axes[3]),
-      jump: pressed(0), sprint: pressed(1) || pressed(10), interact: pressed(2), use: pressed(3)
+    gamepadButtonPressedCurrent = gamepad.buttons.map((button) => Boolean(button?.pressed || Number(button?.value) > 0.55));
+    const rising = (action) => gamepadButtonRising(action);
+    const readAxis = (action) => {
+      const index = bindings.gamepad.axes[action];
+      const raw = axis(gamepad.axes?.[index]);
+      return bindings.gamepad.invert[action] ? -raw : raw;
     };
-    if (rising(2)) onAction('interact');
-    if (rising(3)) onAction('use');
-    if (rising(9)) onAction('journal');
-    if (rising(8)) onAction('escape');
-    previousPadButtons = buttons;
+    padInput = {
+      x: readAxis('moveX'), y: readAxis('moveY'),
+      lookX: readAxis('lookX'), lookY: readAxis('lookY'),
+      sprint: gamepadButtonPressed(gamepad, 'sprint'),
+      crouch: gamepadButtonPressed(gamepad, 'crouch'),
+      jump: gamepadButtonPressed(gamepad, 'jump'),
+      interact: gamepadButtonPressed(gamepad, 'interact'),
+      use: gamepadButtonPressed(gamepad, 'use'),
+      drop: gamepadButtonPressed(gamepad, 'drop')
+    };
+    if (rising('jump')) registerJumpPress();
+    for (const action of HOLD_ACTIONS) {
+      if (actionUsesToggle(action) && rising(action)) toggled[action] = !toggled[action];
+    }
+    if (rising('interact')) onAction('interact');
+    if (rising('use')) onAction('use');
+    if (rising('journal')) onAction('journal');
+    if (rising('firstPerson')) {
+      state.firstPerson = !state.firstPerson;
+      onAction('camera', state.firstPerson);
+    }
+    if (rising('escape')) onAction('escape');
+    previousPadButtons = gamepadButtonPressedCurrent;
   };
 
   const updateGyro = () => {
@@ -76,16 +130,18 @@ export function createInputRouter(canvas, onAction = () => {}) {
   };
 
   const publish = () => {
-    const keyboardX = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-    const keyboardY = Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
+    const keyboardX = Number(actionKeyDown('moveRight')) - Number(actionKeyDown('moveLeft'));
+    const keyboardY = Number(actionKeyDown('moveForward')) - Number(actionKeyDown('moveBackward'));
     state.moveX = touchStick ? touchStick.x : Math.abs(padInput.x) > 0.04 ? padInput.x : keyboardX;
     state.moveY = touchStick ? touchStick.y : Math.abs(padInput.y) > 0.04 ? padInput.y : keyboardY;
-    state.sprint = keys.has('ShiftLeft') || keys.has('ShiftRight') || padInput.sprint;
-    state.crouch = keys.has('ControlLeft') || keys.has('ControlRight') || keys.has('KeyC');
-    state.jump = keys.has('Space') || padInput.jump;
-    state.interact = keys.has('KeyE') || padInput.interact;
-    state.use = keys.has('KeyF') || padInput.use;
-    state.drop = keys.has('KeyQ');
+    state.sprint = actionUsesToggle('sprint') ? toggled.sprint : actionKeyDown('sprint') || padInput.sprint;
+    state.crouch = actionUsesToggle('crouch') ? toggled.crouch : actionKeyDown('crouch') || padInput.crouch;
+    state.jump = actionKeyDown('jump') || padInput.jump || jumpBufferRemaining > 0;
+    state.jumpBuffered = jumpBufferRemaining > 0;
+    state.interact = actionKeyDown('interact') || padInput.interact;
+    state.use = actionKeyDown('use') || padInput.use;
+    state.drop = actionKeyDown('drop') || padInput.drop;
+    state.journal = actionKeyDown('journal');
     state.pointerLocked = document.pointerLockElement === canvas;
     const now = performance.now();
     if (now - lastPublish > 32) {
@@ -93,28 +149,49 @@ export function createInputRouter(canvas, onAction = () => {}) {
       inputState.set({ ...state });
     }
   };
+  const isTextEntry = () => ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(document.activeElement?.tagName)
+    || Boolean(document.activeElement?.isContentEditable)
+    || Boolean(document.activeElement?.closest?.('[role="dialog"]'));
+  const isMappedKey = (code) => Object.values(bindings.keyboard).includes(code);
   const onKeyDown = (event) => {
-    if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
-    if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.code)) event.preventDefault();
+    if (isTextEntry()) return;
+    if (isMappedKey(event.code)) event.preventDefault();
     keys.add(event.code);
-    if (/^Digit[1-5]$/.test(event.code)) state.hotbar = Number(event.code.slice(-1)) - 1;
-    if (event.code === 'Tab') { event.preventDefault(); state.journal = true; onAction('journal'); }
-    if (event.code === 'KeyV' && !event.repeat) { state.firstPerson = !state.firstPerson; onAction('camera', state.firstPerson); }
-    if (event.code === 'KeyE' && !event.repeat) onAction('interact');
-    if (event.code === 'KeyF' && !event.repeat) onAction('use');
-    if (event.code === 'Escape') onAction('escape');
+    for (const action of HOLD_ACTIONS) {
+      if (bindings.keyboard[action] === event.code && actionUsesToggle(action) && !event.repeat) toggled[action] = !toggled[action];
+    }
+    for (let index = 0; index < 5; index += 1) {
+      if (bindings.keyboard[`hotbar${index + 1}`] === event.code) state.hotbar = index;
+    }
+    if (bindings.keyboard.jump === event.code && !event.repeat) registerJumpPress();
+    if (bindings.keyboard.journal === event.code) {
+      state.journal = true;
+      if (!event.repeat) onAction('journal');
+    }
+    if (bindings.keyboard.firstPerson === event.code && !event.repeat) {
+      state.firstPerson = !state.firstPerson;
+      onAction('camera', state.firstPerson);
+    }
+    if (bindings.keyboard.interact === event.code && !event.repeat) onAction('interact');
+    if (bindings.keyboard.use === event.code && !event.repeat) onAction('use');
+    if (bindings.keyboard.escape === event.code && !event.repeat) onAction('escape');
     publish();
   };
   const clearHeldInput = () => {
     keys.clear();
     touchStick = null;
     padInput = emptyPadInput();
+    gamepadButtonPressedCurrent = [];
     previousPadButtons = [];
+    toggled.sprint = false;
+    toggled.crouch = false;
+    jumpBufferRemaining = 0;
     state.moveX = 0;
     state.moveY = 0;
     state.sprint = false;
     state.crouch = false;
     state.jump = false;
+    state.jumpBuffered = false;
     state.interact = false;
     state.use = false;
     state.drop = false;
@@ -129,7 +206,7 @@ export function createInputRouter(canvas, onAction = () => {}) {
   };
   const onKeyUp = (event) => {
     keys.delete(event.code);
-    if (event.code === 'Tab') state.journal = false;
+    if (bindings.keyboard.journal === event.code) state.journal = false;
     publish();
   };
   const onWindowBlur = () => clearHeldInput();
@@ -173,7 +250,7 @@ export function createInputRouter(canvas, onAction = () => {}) {
   canvas.addEventListener('contextmenu', onContext);
 
   const setTouchStick = (x, y) => {
-    touchStick = x === 0 && y === 0 ? null : { x: Math.max(-1, Math.min(1, x)), y: Math.max(-1, Math.min(1, y)) };
+    touchStick = x === 0 && y === 0 ? null : { x: clamp(x, -1, 1), y: clamp(y, -1, 1) };
     publish();
   };
   const setLookDelta = (x, y) => {
@@ -182,6 +259,10 @@ export function createInputRouter(canvas, onAction = () => {}) {
     publish();
   };
   const setAction = (action, value = true) => {
+    if (action === 'jump') {
+      if (value && !state.jump) registerJumpPress();
+      if (!value) jumpBufferRemaining = 0;
+    }
     state[action] = value;
     publish();
   };
@@ -191,13 +272,28 @@ export function createInputRouter(canvas, onAction = () => {}) {
     state.lookY = 0;
     return delta;
   };
-  const snapshot = () => {
+  const poll = () => {
     readGamepad();
     updateGyro();
     publish();
-    state.lookX += padInput.lookX * 0.024;
-    state.lookY += padInput.lookY * 0.024;
     return { ...state };
+  };
+  const snapshot = () => {
+    poll();
+    const sensitivityScale = state.lookSensitivity / LOOK_SENSITIVITY_DEFAULT;
+    state.lookX += padInput.lookX * GAMEPAD_LOOK_STEP_DEFAULT * sensitivityScale;
+    state.lookY += padInput.lookY * GAMEPAD_LOOK_STEP_DEFAULT * sensitivityScale;
+    return { ...state };
+  };
+  const advance = (dt) => {
+    jumpBufferRemaining = Math.max(0, jumpBufferRemaining - Math.max(0, Number(dt) || 0));
+    publish();
+  };
+  const consumeJumpBuffer = () => {
+    const buffered = jumpBufferRemaining > 0;
+    jumpBufferRemaining = 0;
+    publish();
+    return buffered;
   };
   const destroy = () => {
     clearHeldInput();
@@ -212,6 +308,7 @@ export function createInputRouter(canvas, onAction = () => {}) {
     document.removeEventListener('visibilitychange', onVisibilityChange);
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('contextmenu', onContext);
+    detachSettings();
   };
-  return { snapshot, consumeLook, setTouchStick, setLookDelta, setAction, destroy };
+  return { snapshot, poll, advance, consumeJumpBuffer, consumeLook, setTouchStick, setLookDelta, setAction, destroy };
 }

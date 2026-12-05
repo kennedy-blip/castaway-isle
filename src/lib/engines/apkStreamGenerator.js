@@ -2,7 +2,7 @@ import { crc32 } from './shareCodes.js';
 import { SHA256 } from './sha256.js';
 
 const encoder = new TextEncoder();
-const APP_NOTICE = 'Bootstrap Package, not a signed APK; install the CI-built Android release for the native app.';
+const APP_NOTICE = 'Bootstrap ZIP archive, not an installable APK. Use the official Android release when one is published.';
 
 function dosStamp(date = new Date()) {
   const time = ((date.getHours() & 31) << 11) | ((date.getMinutes() & 63) << 5) | (Math.floor(date.getSeconds() / 2) & 31);
@@ -55,13 +55,15 @@ export function createBootstrapChunks({ origin = 'https://castaway-isle.example'
   return [...localChunks, ...centralChunks, end];
 }
 
-export async function createBootstrapApk(options = {}) {
+export async function createBootstrapArchive(options = {}) {
   const chunks = createBootstrapChunks(options);
-  const blob = new Blob(chunks, { type: 'application/vnd.android.package-archive' });
+  const blob = new Blob(chunks, { type: 'application/zip' });
   const hash = new SHA256();
   for (const chunk of chunks) hash.update(chunk);
   return { blob, sha256: hash.digest(), size: blob.size, notice: APP_NOTICE, source: 'bootstrap' };
 }
+
+export const createBootstrapApk = createBootstrapArchive;
 
 export function createBootstrapStream(options = {}) {
   const chunks = createBootstrapChunks(options);

@@ -1,0 +1,15 @@
+"AppBuild"
+{
+  "AppID" "SET_STEAMWORKS_APP_ID"
+  "Desc" "Castaway Isle build ${VERSION}"
+  "BuildOutput" "../steam-output"
+  "ContentRoot" "../release/steam"
+  "Preview" "1"
+  "Local" ""
+  "SetLive" ""
+  "Depots"
+  {
+    "SET_LINUX_DEPOT_ID" "depot_linux.vdf.example"
+    "SET_WINDOWS_DEPOT_ID" "depot_windows.vdf.example"
+  }
+}
