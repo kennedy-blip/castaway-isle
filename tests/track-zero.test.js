@@ -86,6 +86,9 @@ test('Vercel and desktop CSPs support the human glTF assets without broad eval o
   assert.ok(vercelConnectSrc.includes("'self'"));
   assert.ok(vercelConnectSrc.includes('blob:'), 'GLTFLoader fetches its embedded texture from a blob URL');
   assert.ok(vercelConnectSrc.includes('https://vercel.live'), 'allow the Vercel feedback client connections');
+  const vercelFrameSrc = directive(csp, 'frame-src');
+  assert.ok(vercelFrameSrc.includes("'self'"), 'preserve same-origin frames');
+  assert.ok(vercelFrameSrc.includes('https://vercel.live'), 'allow Vercel feedback frames');
   assert.equal(csp.includes('supabase.co'), false, 'allow only a confirmed Supabase project origin before enabling cloud access');
   assert.equal(csp.includes('wss:'), false, 'allow WebSockets only when a configured feature requires them');
   const desktopMain = text('desktop/main.mjs');
