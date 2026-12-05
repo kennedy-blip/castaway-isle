@@ -28,7 +28,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v7.2.0
         with:
-          node-version: '22.17.0'
+          node-version: '22'
           cache: npm
       - name: Set up Java
         uses: actions/setup-java@v6.3.0
@@ -42,10 +42,10 @@ jobs:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - name: Install dependencies
         run: npm ci
-      - name: Build web assets and synchronize Capacitor
-        run: |
-          npm run build:capacitor
-          npx cap sync android
+      - name: Build Capacitor web bundle
+        run: npm run build:capacitor
+      - name: Synchronize Capacitor Android assets
+        run: npx cap sync android
       - name: Build installable debug APK for CI and preview testing
         run: |
           chmod +x android/gradlew
