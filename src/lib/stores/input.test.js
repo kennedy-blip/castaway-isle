@@ -104,6 +104,30 @@ test('held controls clear on window blur and page visibility loss', () => {
   }
 });
 
+test('touch sprint holds independently from keyboard sprint and releases cleanly', () => {
+  const previousSettings = get(settings);
+  settings.update((value) => ({ ...value, holdModes: { ...value.holdModes, sprint: 'hold' } }));
+  const environment = createInputEnvironment();
+
+  try {
+    environment.router.setAction('sprint', true);
+    assert.equal(environment.router.snapshot().sprint, true, 'touch hold starts a sprint');
+
+    environment.windowStub.dispatch('keydown', { code: 'ShiftLeft', repeat: false });
+    environment.router.setAction('sprint', false);
+    assert.equal(environment.router.snapshot().sprint, true, 'releasing touch does not cancel a keyboard sprint');
+    environment.windowStub.dispatch('keyup', { code: 'ShiftLeft' });
+    assert.equal(environment.router.snapshot().sprint, false, 'sprinting stops when all sprint inputs are released');
+
+    environment.router.setAction('sprint', true);
+    environment.windowStub.dispatch('blur');
+    assert.equal(environment.router.snapshot().sprint, false, 'a lost focus clears a held touch sprint');
+  } finally {
+    environment.close();
+    settings.set(previousSettings);
+  }
+});
+
 test('a short jump press buffers for 100 ms of simulation and is not lost during a stop', () => {
   const windowStub = new EventTargetStub();
   const documentStub = new EventTargetStub();

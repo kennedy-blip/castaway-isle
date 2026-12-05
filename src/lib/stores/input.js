@@ -55,6 +55,7 @@ export function createInputRouter(canvas, onAction = () => {}) {
   let lastTilt = null;
   let jumpBufferRemaining = 0;
   const toggled = { sprint: false, crouch: false };
+  const manualHoldActions = { sprint: false, crouch: false };
 
   const registerJumpPress = () => { jumpBufferRemaining = JUMP_BUFFER_SECONDS; };
   const actionKeyDown = (action) => Boolean(bindings.keyboard[action] && keys.has(bindings.keyboard[action]));
@@ -134,8 +135,8 @@ export function createInputRouter(canvas, onAction = () => {}) {
     const keyboardY = Number(actionKeyDown('moveForward')) - Number(actionKeyDown('moveBackward'));
     state.moveX = touchStick ? touchStick.x : Math.abs(padInput.x) > 0.04 ? padInput.x : keyboardX;
     state.moveY = touchStick ? touchStick.y : Math.abs(padInput.y) > 0.04 ? padInput.y : keyboardY;
-    state.sprint = actionUsesToggle('sprint') ? toggled.sprint : actionKeyDown('sprint') || padInput.sprint;
-    state.crouch = actionUsesToggle('crouch') ? toggled.crouch : actionKeyDown('crouch') || padInput.crouch;
+    state.sprint = (actionUsesToggle('sprint') ? toggled.sprint : actionKeyDown('sprint') || padInput.sprint) || manualHoldActions.sprint;
+    state.crouch = (actionUsesToggle('crouch') ? toggled.crouch : actionKeyDown('crouch') || padInput.crouch) || manualHoldActions.crouch;
     state.jump = actionKeyDown('jump') || padInput.jump || jumpBufferRemaining > 0;
     state.jumpBuffered = jumpBufferRemaining > 0;
     state.interact = actionKeyDown('interact') || padInput.interact;
@@ -185,6 +186,8 @@ export function createInputRouter(canvas, onAction = () => {}) {
     previousPadButtons = [];
     toggled.sprint = false;
     toggled.crouch = false;
+    manualHoldActions.sprint = false;
+    manualHoldActions.crouch = false;
     jumpBufferRemaining = 0;
     state.moveX = 0;
     state.moveY = 0;
@@ -259,11 +262,13 @@ export function createInputRouter(canvas, onAction = () => {}) {
     publish();
   };
   const setAction = (action, value = true) => {
+    const pressed = Boolean(value);
+    if (action === 'sprint' || action === 'crouch') manualHoldActions[action] = pressed;
     if (action === 'jump') {
-      if (value && !state.jump) registerJumpPress();
-      if (!value) jumpBufferRemaining = 0;
+      if (pressed && !state.jump) registerJumpPress();
+      if (!pressed) jumpBufferRemaining = 0;
     }
-    state[action] = value;
+    state[action] = pressed;
     publish();
   };
   const consumeLook = () => {
