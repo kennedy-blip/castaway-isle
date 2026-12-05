@@ -7,5 +7,12 @@
   "background_color": "#071719",
   "theme_color": "#071719",
   "orientation": "landscape",
-  "icons": []
+  "icons": [
+    {
+      "src": "/pwa-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
 }
