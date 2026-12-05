@@ -23,6 +23,7 @@ export const inputState = writable({
 });
 
 const HOLD_ACTIONS = ['sprint', 'crouch'];
+const ALTERNATE_MOVEMENT_KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 const LOOK_SENSITIVITY_DEFAULT = 0.0028;
 const GAMEPAD_LOOK_STEP_DEFAULT = 0.024;
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
@@ -131,8 +132,9 @@ export function createInputRouter(canvas, onAction = () => {}) {
   };
 
   const publish = () => {
-    const keyboardX = Number(actionKeyDown('moveRight')) - Number(actionKeyDown('moveLeft'));
-    const keyboardY = Number(actionKeyDown('moveForward')) - Number(actionKeyDown('moveBackward'));
+    const movementKeyDown = (action, arrowKey) => actionKeyDown(action) || keys.has(arrowKey);
+    const keyboardX = Number(movementKeyDown('moveRight', 'ArrowRight')) - Number(movementKeyDown('moveLeft', 'ArrowLeft'));
+    const keyboardY = Number(movementKeyDown('moveForward', 'ArrowUp')) - Number(movementKeyDown('moveBackward', 'ArrowDown'));
     state.moveX = touchStick ? touchStick.x : Math.abs(padInput.x) > 0.04 ? padInput.x : keyboardX;
     state.moveY = touchStick ? touchStick.y : Math.abs(padInput.y) > 0.04 ? padInput.y : keyboardY;
     state.sprint = (actionUsesToggle('sprint') ? toggled.sprint : actionKeyDown('sprint') || padInput.sprint) || manualHoldActions.sprint;
@@ -153,7 +155,7 @@ export function createInputRouter(canvas, onAction = () => {}) {
   const isTextEntry = () => ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(document.activeElement?.tagName)
     || Boolean(document.activeElement?.isContentEditable)
     || Boolean(document.activeElement?.closest?.('[role="dialog"]'));
-  const isMappedKey = (code) => Object.values(bindings.keyboard).includes(code);
+  const isMappedKey = (code) => Object.values(bindings.keyboard).includes(code) || ALTERNATE_MOVEMENT_KEYS.has(code);
   const onKeyDown = (event) => {
     if (isTextEntry()) return;
     if (isMappedKey(event.code)) event.preventDefault();
