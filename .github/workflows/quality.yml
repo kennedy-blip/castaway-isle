@@ -1,0 +1,45 @@
+name: Castaway Isle Quality Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: castaway-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify web and Capacitor builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run engine regression tests
+        run: npm run test:engines
+
+      - name: Build Vercel application
+        run: npm run build
+
+      - name: Build Capacitor web bundle
+        run: npm run build:capacitor
+
+      - name: Check dependency security
+        run: npm audit --audit-level=low
