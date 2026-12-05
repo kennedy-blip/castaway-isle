@@ -304,7 +304,7 @@
         <div class="compass-strip"><CompassStrip heading={$gameState.player.heading} discovered={$gameState.discovered} /></div>
         <div class="top-right-hud"><button class="audio-chip" aria-label={audioEnabled ? 'Mute game audio' : 'Enable game audio'} title={audioEnabled ? 'Mute ambient and action audio' : 'Enable ambient and action sounds'} on:click={toggleAudio}><span>{audioEnabled?'♫':'♪'}</span><small>{translate($settings.locale, audioEnabled ? 'audio.on' : 'audio.off')}</small></button><button class="quick-journal" on:click={() => openJournal('map')} title="Open journal (Tab)">▤</button></div>
 
-        <div class:visible={hasMoved} class="control-hints"><span><b>{movementLabel}</b> move</span><span><b>{isTouch ? 'HOLD RUN' : sprintKeyLabel}</b> sprint</span><span><b>{interactKeyLabel}</b> interact</span><span><b>{cameraKeyLabel}</b> camera</span></div>
+        <div class:visible={hasMoved} class="control-hints"><span><b>{movementLabel} / ↑↓←→</b> move</span><span><b>{isTouch ? 'HOLD RUN' : sprintKeyLabel}</b> sprint</span><span><b>{interactKeyLabel}</b> interact</span><span><b>{cameraKeyLabel}</b> camera</span></div>
         <FirstSteps {cinematic} on:openProgress={() => openJournal('progress')} />
         <CaptionOverlay />
         <Hotbar />

@@ -104,6 +104,28 @@ test('held controls clear on window blur and page visibility loss', () => {
   }
 });
 
+test('arrow keys add movement aliases alongside WASD and suppress browser scrolling', () => {
+  const environment = createInputEnvironment();
+  let prevented = 0;
+
+  try {
+    environment.windowStub.dispatch('keydown', { code: 'ArrowUp', repeat: false, preventDefault() { prevented += 1; } });
+    environment.windowStub.dispatch('keydown', { code: 'ArrowRight', repeat: false, preventDefault() { prevented += 1; } });
+    assert.equal(environment.router.snapshot().moveY, 1);
+    assert.equal(environment.router.snapshot().moveX, 1);
+
+    environment.windowStub.dispatch('keyup', { code: 'ArrowUp' });
+    environment.windowStub.dispatch('keyup', { code: 'ArrowRight' });
+    environment.windowStub.dispatch('keydown', { code: 'KeyW', repeat: false });
+    environment.windowStub.dispatch('keydown', { code: 'ArrowLeft', repeat: false, preventDefault() { prevented += 1; } });
+    assert.equal(environment.router.snapshot().moveY, 1, 'WASD and arrow keys can be combined');
+    assert.equal(environment.router.snapshot().moveX, -1);
+    assert.equal(prevented, 3, 'the browser does not scroll when movement arrows are pressed');
+  } finally {
+    environment.close();
+  }
+});
+
 test('touch sprint holds independently from keyboard sprint and releases cleanly', () => {
   const previousSettings = get(settings);
   settings.update((value) => ({ ...value, holdModes: { ...value.holdModes, sprint: 'hold' } }));

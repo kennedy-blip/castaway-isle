@@ -76,7 +76,7 @@
   <div class="divider"></div>
   <div class="row-between"><div><small class="eyebrow">FIELD SIMULATOR</small><h3>Control walkthrough</h3></div><button class="primary-button" on:click={autoExplore}>↗ Auto-Explore Ghost</button></div>
   <p class="section-copy">A clearly labelled control replay moves your survivor through a short route. It gathers no items; normal time and survival simulation keep running.</p>
-  <div class="controls-mini"><span><kbd>{moveLabel}</kbd> Move</span><span><kbd>{sprintLabel}</kbd> Sprint</span><span><kbd>{jumpLabel}</kbd> Jump / swim up</span><span><kbd>{interactLabel}</kbd> Interact</span></div>
+  <div class="controls-mini"><span><kbd>{moveLabel}</kbd> Move · arrows too</span><span><kbd>{sprintLabel}</kbd> Sprint</span><span><kbd>{jumpLabel}</kbd> Jump / swim up</span><span><kbd>{interactLabel}</kbd> Interact</span></div>
 
   <div class="divider"></div>
   <div class="row-between"><div><small class="eyebrow">AUDIO MIX</small><h3>Island sound levels</h3></div><span class="mini-badge">4 BUSES</span></div>
