@@ -31,7 +31,8 @@ export function createInputRouter(canvas, onAction = () => {}) {
   let lastY = 0;
   let touchStick = null;
   let lastPublish = 0;
-  let padInput = { x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, jump: false, interact: false, use: false };
+  const emptyPadInput = () => ({ x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, jump: false, interact: false, use: false });
+  let padInput = emptyPadInput();
   let previousPadButtons = [];
   let lastTilt = null;
 
@@ -42,10 +43,10 @@ export function createInputRouter(canvas, onAction = () => {}) {
   };
 
   const readGamepad = () => {
-    if (!navigator.getGamepads) { padInput = { x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, jump: false, interact: false, use: false }; return; }
+    if (!navigator.getGamepads) { padInput = emptyPadInput(); return; }
     const gamepad = Array.from(navigator.getGamepads() || []).find((item) => item?.connected);
     if (!gamepad) {
-      padInput = { x: 0, y: 0, lookX: 0, lookY: 0, sprint: false, jump: false, interact: false, use: false };
+      padInput = emptyPadInput();
       previousPadButtons = [];
       return;
     }
@@ -104,10 +105,36 @@ export function createInputRouter(canvas, onAction = () => {}) {
     if (event.code === 'Escape') onAction('escape');
     publish();
   };
+  const clearHeldInput = () => {
+    keys.clear();
+    touchStick = null;
+    padInput = emptyPadInput();
+    previousPadButtons = [];
+    state.moveX = 0;
+    state.moveY = 0;
+    state.sprint = false;
+    state.crouch = false;
+    state.jump = false;
+    state.interact = false;
+    state.use = false;
+    state.drop = false;
+    state.journal = false;
+    state.lookX = 0;
+    state.lookY = 0;
+    if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+    state.pointerLocked = false;
+    dragging = false;
+    lastTilt = null;
+    inputState.set({ ...state });
+  };
   const onKeyUp = (event) => {
     keys.delete(event.code);
     if (event.code === 'Tab') state.journal = false;
     publish();
+  };
+  const onWindowBlur = () => clearHeldInput();
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') clearHeldInput();
   };
   const onMouseMove = (event) => {
     if (!state.pointerLocked && !dragging) return;
@@ -137,9 +164,11 @@ export function createInputRouter(canvas, onAction = () => {}) {
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('mousemove', onMouseMove);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('blur', onWindowBlur);
   window.addEventListener('gamepadconnected', publish);
   window.addEventListener('gamepaddisconnected', publish);
   document.addEventListener('pointerlockchange', onPointerLockChange);
+  document.addEventListener('visibilitychange', onVisibilityChange);
   canvas.addEventListener('pointerdown', onPointerDown);
   canvas.addEventListener('contextmenu', onContext);
 
@@ -171,17 +200,18 @@ export function createInputRouter(canvas, onAction = () => {}) {
     return { ...state };
   };
   const destroy = () => {
+    clearHeldInput();
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('keyup', onKeyUp);
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('pointerup', onPointerUp);
+    window.removeEventListener('blur', onWindowBlur);
     window.removeEventListener('gamepadconnected', publish);
     window.removeEventListener('gamepaddisconnected', publish);
     document.removeEventListener('pointerlockchange', onPointerLockChange);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     canvas.removeEventListener('pointerdown', onPointerDown);
     canvas.removeEventListener('contextmenu', onContext);
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
-    inputState.set({ moveX: 0, moveY: 0, lookX: 0, lookY: 0 });
   };
   return { snapshot, consumeLook, setTouchStick, setLookDelta, setAction, destroy };
 }
