@@ -69,19 +69,35 @@ test('manifest icons exist at install sizes and a separate maskable size', () =>
   assert.ok(text('src/app.html').includes('/apple-touch-icon.png'));
 });
 
-test('Vercel headers harden the app and preserve cache boundaries', () => {
+test('Vercel and desktop CSPs support the human glTF assets without broad eval or cloud access', () => {
   const config = JSON.parse(text('vercel.json'));
   const headerValue = (source, key) => config.headers.find((rule) => rule.source === source)?.headers.find((header) => header.key === key)?.value;
+  const directive = (policy, name) => policy.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name} `)) || '';
   assert.equal(headerValue('/(.*)', 'X-Content-Type-Options'), 'nosniff');
   assert.equal(headerValue('/(.*)', 'Referrer-Policy'), 'strict-origin-when-cross-origin');
   assert.equal(headerValue('/(.*)', 'Strict-Transport-Security'), 'max-age=31536000');
   const csp = headerValue('/(.*)', 'Content-Security-Policy');
   assert.ok(csp.includes("object-src 'none'"));
-  assert.ok(csp.includes("connect-src 'self'"));
+  const vercelScriptSrc = directive(csp, 'script-src');
+  assert.ok(vercelScriptSrc.includes("'wasm-unsafe-eval'"), 'allow the Meshopt WASM decoder without enabling JavaScript eval');
+  assert.ok(vercelScriptSrc.includes('https://vercel.live'), 'allow the Vercel feedback script');
+  assert.equal(vercelScriptSrc.includes("'unsafe-eval'"), false);
+  const vercelConnectSrc = directive(csp, 'connect-src');
+  assert.ok(vercelConnectSrc.includes("'self'"));
+  assert.ok(vercelConnectSrc.includes('blob:'), 'GLTFLoader fetches its embedded texture from a blob URL');
+  assert.ok(vercelConnectSrc.includes('https://vercel.live'), 'allow the Vercel feedback client connections');
   assert.equal(csp.includes('supabase.co'), false, 'allow only a confirmed Supabase project origin before enabling cloud access');
   assert.equal(csp.includes('wss:'), false, 'allow WebSockets only when a configured feature requires them');
   const desktopMain = text('desktop/main.mjs');
-  assert.ok(desktopMain.includes("connect-src 'self'"));
+  const desktopCspArray = desktopMain.match(/const CSP = \[([\s\S]*?)\]\.join\('; '\);/)?.[1] || '';
+  const desktopCsp = [...desktopCspArray.matchAll(/"([^"]+)"/g)].map((match) => match[1]).join('; ');
+  const desktopScriptSrc = directive(desktopCsp, 'script-src');
+  const desktopConnectSrc = directive(desktopCsp, 'connect-src');
+  assert.ok(desktopScriptSrc.includes("'wasm-unsafe-eval'"));
+  assert.equal(desktopScriptSrc.includes("'unsafe-eval'"), false);
+  assert.ok(desktopConnectSrc.includes("'self'"));
+  assert.ok(desktopConnectSrc.includes('blob:'));
+  assert.equal(desktopMain.includes('vercel.live'), false, 'desktop does not need the Vercel feedback origin');
   assert.equal(desktopMain.includes('supabase.co'), false);
   assert.equal(desktopMain.includes('wss:'), false);
   assert.ok(headerValue('/(.*)', 'Permissions-Policy').includes('camera=(self)'));

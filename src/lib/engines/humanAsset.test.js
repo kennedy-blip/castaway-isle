@@ -31,6 +31,10 @@ test('optimized CC0 castaway has valid embedded geometry, decodable Meshopt stre
   assert.equal(gltf.asset.version, '2.0');
   assert.ok(gltf.skins?.some((skin) => skin.joints.length >= 30));
   assert.ok(gltf.buffers?.every((buffer) => !buffer.uri), 'all binary data is embedded');
+  const nodesByName = new Map(gltf.nodes.map((node) => [node.name, node]));
+  for (const name of ['Barbarian_Body', 'Barbarian_Head', 'Barbarian_ArmLeft', 'Barbarian_ArmRight', 'Barbarian_LegLeft', 'Barbarian_LegRight']) {
+    assert.equal(typeof nodesByName.get(name)?.mesh, 'number', `the runtime model retains its human ${name} mesh`);
+  }
   const names = new Set(gltf.animations.map((animation) => animation.name));
   for (const name of ['Idle', 'Walking_A', 'Running_A', 'Jump_Full_Short', 'PickUp', 'Interact']) assert.ok(names.has(name), `missing ${name} clip`);
 

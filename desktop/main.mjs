@@ -22,8 +22,8 @@ const CSP = [
   "img-src 'self' data: blob:",
   "font-src 'self' data: https://fonts.gstatic.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  "script-src 'self' 'unsafe-inline'",
-  "connect-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "connect-src 'self' blob:",
   "media-src 'self' data: blob:",
   "worker-src 'self' blob:",
   "manifest-src 'self'"
