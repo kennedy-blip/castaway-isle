@@ -34,11 +34,14 @@
   }
   async function exportJson() { const file = await downloadSave(); notice = `${file.file} exported (${Math.round(file.bytes / 1024)} KB).`; }
   async function importFile(event) {
-    const file = event.currentTarget.files?.[0];
+    // currentTarget is only available during the synchronous event dispatch.
+    // Keep the input reference before awaiting the save import.
+    const input = event.currentTarget;
+    const file = input.files?.[0];
     if (!file) return;
     try { await importSaveFile(file); notice = 'Save imported. The current island state was restored.'; }
     catch (error) { notice = error.message; }
-    event.currentTarget.value = '';
+    finally { input.value = ''; }
   }
   function share() { code = encodeIslandSeed('isle-41', { assist: $gameState.preset }); copyCode(); }
   function sendSignal() { $gameController?.signal?.(); }
