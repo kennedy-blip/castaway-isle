@@ -13,12 +13,26 @@ test('island settlers form three named clans with one styled elder in each', () 
   for (const clan of ISLAND_CLANS) {
     const members = ISLAND_SETTLERS.filter((settler) => settler.clanId === clan.id);
     assert.equal(members.length, 3);
+    assert.equal(new Set(members.map((settler) => settler.householdId)).size, 3, 'each resident belongs to a distinct household');
+    assert.ok(members.every((settler) => settler.householdId.startsWith(`${clan.id}-household-`) && settler.familyRole), 'each household has a named resident role');
     assert.equal(members.filter((settler) => settler.elder).length, 1);
     const elder = members.find((settler) => settler.elder);
     assert.equal(elder.wearsHat, true);
     assert.equal(elder.wearsCape, true);
     assert.equal(elder.carriesStaff, true);
   }
+});
+
+test('each clan assigns a settler to a repeatable perimeter patrol', () => {
+  const simulation = createSettlerSimulation({ seed: SEED, heightAt: () => 10 });
+  const guards = simulation.settlers.filter((settler) => settler.patrol);
+  assert.deepEqual(guards.map((settler) => settler.clanId).sort(), ISLAND_CLANS.map((clan) => clan.id).sort());
+  let visitedPatrolPoint = false;
+  for (let step = 0; step < 1800 && !visitedPatrolPoint; step += 1) {
+    simulation.update(0.1);
+    visitedPatrolPoint = guards.some((guard) => guard.activity === 'patrol' || guard.target?.patrol);
+  }
+  assert.equal(visitedPatrolPoint, true, 'a guard walks between safe points around the home territory');
 });
 
 test('every settler has a worksite and clan members visibly cycle through assigned activities', () => {

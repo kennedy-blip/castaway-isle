@@ -2,7 +2,9 @@
   import DrawerShell from './DrawerShell.svelte';
   import InputRemapPanel from './InputRemapPanel.svelte';
   import { settings } from '#stores/settings';
+  import { gameState, gameController } from '#stores/game';
   import { uiState } from '#stores/ui';
+  import { companionOrDefault, createCompanionChoice } from '#engines/companionAI.js';
   import { SUPPORTED_LOCALES, translate } from '#lib/i18n/index.js';
 
   const colorPalettes = [
@@ -23,6 +25,14 @@
   ];
 
   function close() { uiState.update((state) => ({ ...state, drawer: null })); }
+  function chooseCompanion(species) {
+    if (typeof $gameController?.setCompanion === 'function') {
+      $gameController.setCompanion(species);
+      return;
+    }
+    const companion = createCompanionChoice(species, $gameState.companion);
+    if (companion) gameState.patch({ companion });
+  }
   function setBoolean(name, event) {
     const checked = event.currentTarget.checked;
     settings.update((value) => ({
@@ -63,9 +73,24 @@
       cameraSwayExplicit: false
     }));
   }
+  $: currentCompanion = companionOrDefault($gameState.companion);
 </script>
 
-<DrawerShell title="Accessibility" eyebrow="PERSONAL SETTINGS · SAVED ON THIS DEVICE" icon="◉" subtitle="Adjust captions, controls, sound, colour, text size, and motion before starting the island." onClose={close} wide>
+<DrawerShell title="Accessibility" eyebrow="PERSONAL SETTINGS · SAVED ON THIS DEVICE" icon="◉" subtitle="Adjust captions, controls, sound, colour, text size, motion, and your island companion." onClose={close} wide>
+  <section aria-labelledby="companion-heading">
+    <div class="section-heading"><div><small class="eyebrow">WORLD COMPANION · SAVED WITH ISLAND</small><h3 id="companion-heading">Choose who walks beside you</h3></div><span class="mini-badge">DOG DEFAULT</span></div>
+    <p class="section-copy companion-note">A dog follows by default and stays in view beside you. Switch to a cat here; your choice is saved with this island.</p>
+    <div class="pet-choice-grid" role="group" aria-label="Choose your island companion">
+      <button type="button" class:chosen={currentCompanion.species === 'dog'} class="pet-choice" aria-pressed={currentCompanion.species === 'dog'} on:click={() => chooseCompanion('dog')}>
+        <span class="pet-emoji" aria-hidden="true">🐕</span><span class="pet-choice-copy"><b>Dog</b><small>Default trail companion</small></span><span class="choice-check" aria-hidden="true">{currentCompanion.species === 'dog' ? '✓' : '+'}</span>
+      </button>
+      <button type="button" class:chosen={currentCompanion.species === 'cat'} class="pet-choice" aria-pressed={currentCompanion.species === 'cat'} on:click={() => chooseCompanion('cat')}>
+        <span class="pet-emoji" aria-hidden="true">🐈</span><span class="pet-choice-copy"><b>Cat</b><small>Quiet trail companion</small></span><span class="choice-check" aria-hidden="true">{currentCompanion.species === 'cat' ? '✓' : '+'}</span>
+      </button>
+    </div>
+  </section>
+
+  <div class="divider"></div>
   <section aria-labelledby="language-heading">
     <div class="section-heading"><div><small class="eyebrow">LANGUAGE · U52</small><h3 id="language-heading">{translate($settings.locale, 'language.title')}</h3></div><span class="mini-badge">PARTIAL · REVIEWED</span></div>
     <label class="select-row" for="ui-language"><span><b>{translate($settings.locale, 'language.title')}</b><small>{translate($settings.locale, 'language.description')}</small></span><select id="ui-language" value={$settings.locale} on:change={setLocale}>{#each SUPPORTED_LOCALES as locale (locale.id)}<option value={locale.id} lang={locale.tag}>{locale.nativeName}</option>{/each}</select></label>
@@ -129,7 +154,7 @@
 </DrawerShell>
 
 <style>
-  .section-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:9px}.section-heading h3{margin:4px 0 0;font-size:12px;font-weight:650}.mini-badge{flex:none;border-radius:8px;padding:5px 7px;background:rgba(118,217,183,.1);font-family:'DM Mono',monospace;color:var(--accent);font-size:6px;letter-spacing:.1em}.toggle-row,.range-row,.select-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:9px 0;padding:9px 10px;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,.025)}.toggle-row{cursor:pointer}.toggle-row>span,.range-row>span,.select-row>span{display:flex;flex-direction:column;gap:3px;min-width:0}.toggle-row b,.range-row b,.select-row b{font-size:9px}.toggle-row small,.range-row small,.select-row small{font-size:7px;line-height:1.4;color:var(--muted)}.toggle-row input[type=checkbox]{appearance:none;flex:none;width:31px;height:18px;border-radius:12px;background:rgba(255,255,255,.16);position:relative;cursor:pointer;transition:.18s}.toggle-row input[type=checkbox]:before{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#c1ccc6;transition:.18s}.toggle-row input[type=checkbox]:checked{background:rgba(111,218,182,.5)}.toggle-row input[type=checkbox]:checked:before{left:15px;background:#a3efd0}.range-row input[type=range]{width:112px;flex:none;accent-color:var(--accessibility-accent,var(--accent));cursor:pointer}.select-row select{max-width:48%;min-width:115px;padding:7px 8px;border:1px solid var(--border);border-radius:8px;background:#122426;color:var(--ink);font-size:8px}.contrast-note{padding:7px 9px;border-left:2px solid var(--accessibility-accent,var(--accent));font-size:8px;line-height:1.5}.store-disclosure{margin-top:16px;padding:10px 11px;border:1px solid var(--border);border-radius:11px;background:rgba(255,255,255,.025)}.store-disclosure summary{cursor:pointer;font-size:9px;font-weight:650}.store-disclosure p{font-size:8px;line-height:1.55;color:var(--muted)}
+  .section-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:9px}.section-heading h3{margin:4px 0 0;font-size:12px;font-weight:650}.mini-badge{flex:none;border-radius:8px;padding:5px 7px;background:rgba(118,217,183,.1);font-family:'DM Mono',monospace;color:var(--accent);font-size:6px;letter-spacing:.1em}.toggle-row,.range-row,.select-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:9px 0;padding:9px 10px;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,.025)}.toggle-row{cursor:pointer}.toggle-row>span,.range-row>span,.select-row>span{display:flex;flex-direction:column;gap:3px;min-width:0}.toggle-row b,.range-row b,.select-row b{font-size:9px}.toggle-row small,.range-row small,.select-row small{font-size:7px;line-height:1.4;color:var(--muted)}.toggle-row input[type=checkbox]{appearance:none;flex:none;width:31px;height:18px;border-radius:12px;background:rgba(255,255,255,.16);position:relative;cursor:pointer;transition:.18s}.toggle-row input[type=checkbox]:before{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#c1ccc6;transition:.18s}.toggle-row input[type=checkbox]:checked{background:rgba(111,218,182,.5)}.toggle-row input[type=checkbox]:checked:before{left:15px;background:#a3efd0}.range-row input[type=range]{width:112px;flex:none;accent-color:var(--accessibility-accent,var(--accent));cursor:pointer}.select-row select{max-width:48%;min-width:115px;padding:7px 8px;border:1px solid var(--border);border-radius:8px;background:#122426;color:var(--ink);font-size:8px}.contrast-note{padding:7px 9px;border-left:2px solid var(--accessibility-accent,var(--accent));font-size:8px;line-height:1.5}.companion-note{margin:0 0 9px;font-size:8px;line-height:1.5;color:var(--muted)}.pet-choice-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pet-choice{display:flex;align-items:center;gap:9px;min-width:0;padding:10px;border:1px solid var(--border);border-radius:12px;background:rgba(255,255,255,.025);color:var(--ink);text-align:left;cursor:pointer;transition:border-color .18s,background .18s}.pet-choice:hover,.pet-choice.chosen{border-color:rgba(142,226,182,.52);background:rgba(114,204,159,.11)}.pet-emoji{display:grid;place-items:center;width:32px;height:32px;flex:none;border-radius:9px;background:rgba(255,255,255,.055);font-size:19px}.pet-choice-copy{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}.pet-choice-copy b{font-size:9px}.pet-choice-copy small{font-size:7px;color:var(--muted)}.choice-check{color:#a9e8c5;font-size:12px}.pet-choice:focus-visible{outline:2px solid var(--accessibility-accent,var(--accent));outline-offset:2px}.store-disclosure{margin-top:16px;padding:10px 11px;border:1px solid var(--border);border-radius:11px;background:rgba(255,255,255,.025)}.store-disclosure summary{cursor:pointer;font-size:9px;font-weight:650}.store-disclosure p{font-size:8px;line-height:1.55;color:var(--muted)}
   .system-motion-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:8px 0;color:var(--ink);font-size:8px}.quiet-button{flex:none;padding:7px 9px;border:1px solid #8a9995;border-radius:999px;background:#1c2928;color:#fff;font:inherit;cursor:pointer}.quiet-button:focus-visible{outline:3px solid #fff;outline-offset:3px}
   :global(:root[data-high-contrast="true"]) .toggle-row input[type=checkbox]{border:1px solid #fff}
   @media(max-width:440px){.range-row input[type=range]{width:88px}.select-row select{min-width:95px;font-size:7px}}

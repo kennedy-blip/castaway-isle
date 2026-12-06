@@ -4,10 +4,9 @@ import { CLAN_WORKSITES, ISLAND_CLANS } from './settlers.js';
 const TAU = Math.PI * 2;
 
 function makeBoundaryGround(heightAt, clan, angle, radius) {
-  const desired = radius;
-  for (const factor of [1, 0.94, 0.88, 0.82]) {
-    const r = desired * factor;
-    for (const offset of [0, -0.12, 0.12, -0.24, 0.24]) {
+  for (const factor of [1, 0.97, 0.94, 0.9]) {
+    const r = radius * factor;
+    for (const offset of [0, -0.035, 0.035, -0.07, 0.07]) {
       const a = angle + offset;
       const x = clan.home.x + Math.cos(a) * r;
       const z = clan.home.z + Math.sin(a) * r;
@@ -17,81 +16,126 @@ function makeBoundaryGround(heightAt, clan, angle, radius) {
         Math.abs(heightAt(x + 1, z) - y), Math.abs(heightAt(x - 1, z) - y),
         Math.abs(heightAt(x, z + 1) - y), Math.abs(heightAt(x, z - 1) - y)
       );
-      if (slope < 2.15) return { x, y, z, angle: a };
+      if (slope < 2.4) return { x, y, z, angle: a };
     }
   }
   return null;
 }
 
-function createTerritoryBoundaries(scene, heightAt) {
-  const postCount = ISLAND_CLANS.length * 8;
-  const postMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
-  const clothMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.82, side: THREE.DoubleSide });
-  const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.045, 0.065, 1.1, 5), postMaterial, postCount);
-  const flags = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.48, 0.32), clothMaterial, postCount);
-  posts.name = 'clan territory boundary stakes';
-  flags.name = 'color-coded clan boundary ribbons';
-  posts.castShadow = false;
-  flags.castShadow = false;
-  posts.frustumCulled = false;
-  flags.frustumCulled = false;
+function placeFenceRail(mesh, instance, a, b, heightOffset, color) {
+  const start = new THREE.Vector3(a.x, a.y + heightOffset, a.z);
+  const end = new THREE.Vector3(b.x, b.y + heightOffset, b.z);
+  const direction = end.clone().sub(start);
+  const length = direction.length();
+  if (length < 0.1) return false;
   const dummy = new THREE.Object3D();
-  const lineGroups = [];
-  let instance = 0;
+  dummy.position.copy(start).add(end).multiplyScalar(0.5);
+  dummy.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), direction.normalize());
+  dummy.scale.set(length, 1, 1);
+  dummy.updateMatrix();
+  mesh.setMatrixAt(instance, dummy.matrix);
+  mesh.setColorAt(instance, color);
+  return true;
+}
+
+export function setClanGateOpen(gate, open) {
+  if (!gate) return false;
+  gate.opened = Boolean(open);
+  gate.group.rotation.y = gate.closedYaw + (gate.opened ? -Math.PI / 2 : 0);
+  gate.obstacle.enabled = !gate.opened;
+  return gate.opened;
+}
+
+function createTerritoryFences(scene, heightAt) {
+  const samples = 72;
+  const postMaterial = new THREE.MeshStandardMaterial({ color: '#806044', roughness: 0.96 });
+  const railMaterial = new THREE.MeshStandardMaterial({ color: '#76563b', roughness: 0.96 });
+  const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.065, 0.095, 1.18, 6), postMaterial, ISLAND_CLANS.length * samples);
+  const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.14, 0.13), railMaterial, ISLAND_CLANS.length * (samples - 1) * 2);
+  posts.name = 'weathered clan perimeter fence posts';
+  rails.name = 'paired timber rails around clan compounds';
+  posts.castShadow = rails.castShadow = true;
+  posts.receiveShadow = rails.receiveShadow = true;
+  posts.frustumCulled = rails.frustumCulled = false;
+  const gates = [];
+  const obstacles = [];
+  let postIndex = 0;
+  let railIndex = 0;
 
   for (const clan of ISLAND_CLANS) {
-    const boundaryPoints = [];
-    for (let sample = 0; sample <= 64; sample += 1) {
-      const angle = sample / 64 * TAU;
-      const point = makeBoundaryGround(heightAt, clan, angle, clan.roamRadius);
-      boundaryPoints.push(point);
-      if (sample < 64 && point) {
-        const next = makeBoundaryGround(heightAt, clan, (sample + 1) / 64 * TAU, clan.roamRadius);
-        if (next) {
-          const values = [point.x, point.y + 0.22, point.z, next.x, next.y + 0.22, next.z];
-          lineGroups.push({ clanId: clan.id, color: clan.color, values });
-        }
+    const radius = clan.roamRadius * 0.86;
+    const points = Array.from({ length: samples }, (_, index) => makeBoundaryGround(heightAt, clan, index / samples * TAU, radius));
+    const gateIndex = Math.round(samples / 4);
+    const gateA = points[gateIndex];
+    const gateB = points[(gateIndex + 1) % samples];
+    for (let index = 0; index < samples; index += 1) {
+      const point = points[index];
+      if (point) {
+        const post = new THREE.Object3D();
+        post.position.set(point.x, point.y + 0.59, point.z);
+        post.rotation.y = point.angle;
+        post.updateMatrix();
+        posts.setMatrixAt(postIndex, post.matrix);
+        posts.setColorAt(postIndex, new THREE.Color(clan.color).multiplyScalar(0.55));
+        postIndex += 1;
       }
+      const next = points[(index + 1) % samples];
+      if (!point || !next || index === gateIndex) continue;
+      for (const height of [0.43, 0.93]) {
+        if (placeFenceRail(rails, railIndex, point, next, height, new THREE.Color('#ffffff'))) railIndex += 1;
+      }
+      obstacles.push({
+        type: 'segment', kind: 'fence', x1: point.x, z1: point.z, x2: next.x, z2: next.z,
+        radius: 0.13, y: Math.min(point.y, next.y), height: 1.08, clanId: clan.id
+      });
     }
 
-    for (let marker = 0; marker < 8; marker += 1) {
-      const point = boundaryPoints[marker * 8];
-      if (!point) continue;
-      dummy.position.set(point.x, point.y + 0.55, point.z);
-      dummy.rotation.set(0, point.angle, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      posts.setMatrixAt(instance, dummy.matrix);
-      posts.setColorAt(instance, new THREE.Color(clan.color));
-      dummy.position.set(point.x + Math.cos(point.angle) * 0.22, point.y + 0.96, point.z + Math.sin(point.angle) * 0.22);
-      dummy.rotation.set(0, point.angle + Math.PI / 2, 0);
-      dummy.scale.setScalar(1);
-      dummy.updateMatrix();
-      flags.setMatrixAt(instance, dummy.matrix);
-      flags.setColorAt(instance, new THREE.Color(clan.color));
-      instance += 1;
+    if (gateA && gateB) {
+      const length = Math.hypot(gateB.x - gateA.x, gateB.z - gateA.z);
+      const pivot = new THREE.Group();
+      pivot.name = `${clan.name} usable timber gate`;
+      pivot.position.set(gateA.x, gateA.y, gateA.z);
+      const direction = new THREE.Vector3(gateB.x - gateA.x, gateB.y - gateA.y, gateB.z - gateA.z);
+      const closedYaw = -Math.atan2(direction.z, direction.x);
+      pivot.rotation.y = closedYaw;
+      const leaf = new THREE.Group();
+      leaf.position.y = 0.05;
+      const gateRailMaterial = new THREE.MeshStandardMaterial({ color: '#76563b', roughness: 0.96 });
+      for (const height of [0.43, 0.93]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(length, 0.14, 0.14), gateRailMaterial);
+        rail.position.set(length / 2, height, 0);
+        rail.castShadow = true;
+        leaf.add(rail);
+      }
+      for (let stake = 0; stake < 5; stake += 1) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.065, 1.03, 5), gateRailMaterial);
+        post.position.set(0.08 + (length - 0.16) * stake / 4, 0.57, 0);
+        post.castShadow = true;
+        leaf.add(post);
+      }
+      const tie = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.42, 0.17), new THREE.MeshStandardMaterial({ color: clan.accent, roughness: 0.9 }));
+      tie.position.set(length * 0.76, 0.68, 0.08);
+      leaf.add(tie);
+      pivot.add(leaf);
+      scene.add(pivot);
+      const centerX = (gateA.x + gateB.x) / 2;
+      const centerZ = (gateA.z + gateB.z) / 2;
+      const obstacle = {
+        type: 'segment', kind: 'gate', x1: gateA.x, z1: gateA.z, x2: gateB.x, z2: gateB.z,
+        radius: 0.14, y: Math.min(gateA.y, gateB.y), height: 1.08, clanId: clan.id, enabled: true
+      };
+      gates.push({ clan, group: pivot, opened: false, closedYaw, x: centerX, z: centerZ, obstacle });
+      obstacles.push(obstacle);
     }
   }
-  posts.count = instance;
-  flags.count = instance;
+  posts.count = postIndex;
+  rails.count = railIndex;
   posts.computeBoundingSphere();
-  flags.computeBoundingSphere();
+  rails.computeBoundingSphere();
   if (posts.instanceColor) posts.instanceColor.needsUpdate = true;
-  if (flags.instanceColor) flags.instanceColor.needsUpdate = true;
-  scene.add(posts, flags);
-
-  for (const clan of ISLAND_CLANS) {
-    const values = lineGroups.filter((group) => group.clanId === clan.id).flatMap((group) => group.values);
-    if (!values.length) continue;
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(values, 3));
-    const material = new THREE.LineDashedMaterial({ color: clan.color, dashSize: 2.2, gapSize: 1.55, transparent: true, opacity: 0.34, depthWrite: false });
-    const line = new THREE.LineSegments(geometry, material);
-    line.name = `${clan.name} marked territory boundary`;
-    line.computeLineDistances();
-    line.frustumCulled = false;
-    scene.add(line);
-  }
+  if (rails.instanceColor) rails.instanceColor.needsUpdate = true;
+  scene.add(posts, rails);
+  return { gates, obstacles, posts, rails };
 }
 
 function addBox(group, geometry, material, position, rotation = [0, 0, 0]) {
@@ -300,7 +344,7 @@ function createWorksites(scene, heightAt) {
 }
 
 export function createClanActivityVisuals(scene, heightAt) {
-  createTerritoryBoundaries(scene, heightAt);
+  const fences = createTerritoryFences(scene, heightAt);
   createWorksites(scene, heightAt);
-  return CLAN_WORKSITES;
+  return { ...fences, worksites: CLAN_WORKSITES };
 }

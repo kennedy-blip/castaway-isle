@@ -68,7 +68,7 @@ test('accessible settings are included in save exports and normalized when impor
     delete legacyPayload.game.companion;
     gameState.patch({ companion: { species: 'dog', mode: 'follow' } });
     await importSaveFile({ text: async () => JSON.stringify(legacyPayload) });
-    assert.equal(get(gameState).companion, null, 'an older save without companion state clears any stale current pet');
+    assert.deepEqual(get(gameState).companion, { species: 'dog', mode: 'follow' }, 'an older save without companion state receives the default dog');
   } finally {
     settings.set(initialSettings);
     gameState.set(initialGame);

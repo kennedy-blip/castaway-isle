@@ -31,12 +31,16 @@ import { firstPersonCameraPose, terrainSafeCameraPosition, keepCameraAboveGround
 import { createSettlerSimulation } from './settlers.js';
 import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
 import { createClanCamps, updateClanCamps } from './clanCamps.js';
-import { createClanActivityVisuals } from './clanActivityVisuals.js';
+import { carveWaterfallChannel, createWaterfallVisuals, updateWaterfallVisuals } from './waterfallVisuals.js';
+import { createClanActivityVisuals, setClanGateOpen } from './clanActivityVisuals.js';
 import { createHumanAnimator } from './humanAnimation.js';
 import { createWildlifeVisuals } from './wildlifeVisuals.js';
 import { carveFreshwaterBasins, isInsideFreshwaterPond } from './islandEcology.js';
-import { createCompanionChoice, createCompanionRuntime, normalizeCompanion, setCompanionMode, stepCompanion } from './companionAI.js';
+import { companionOrDefault, createCompanionChoice, createCompanionRuntime, normalizeCompanion, setCompanionMode, stepCompanion } from './companionAI.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
+import { generateForestLayout } from './forestEcology.js';
+import { createForestVisuals, updateForestVisuals } from './forestVisuals.js';
+import { moveCircleWithObstacles } from './worldCollision.js';
 import { installStylizedShadingOnObject } from './stylizedShading.js';
 import { getInteractableHighlightIntensity } from './resourceHighlight.js';
 import { currentAt, deadReckon, poleStarLatitude } from './navigation.js';
@@ -239,20 +243,13 @@ function createPalmFrondGeometry() {
   return geometry;
 }
 
-function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)) {
+function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed), day = 1, clearings = []) {
   const random = seededRandom(seed + 803);
-  const trees = [];
-  for (let attempt = 0; attempt < 600 && trees.length < 110; attempt += 1) {
-    const angle = random() * TAU;
-    const radius = 32 + Math.sqrt(random()) * 195;
-    const x = Math.cos(angle) * radius;
-    const z = Math.sin(angle) * radius;
-    const y = heightAt(x, z);
-    if (y < 7 || y > 38 || isInsideFreshwaterPond(x, z, 0.5) || random() < 0.24) continue;
-    trees.push({ x, y, z, yaw: random() * TAU, scale: 0.68 + random() * 0.42, phase: random() * TAU });
-  }
-  const trunks = new THREE.InstancedMesh(createPalmTrunkGeometry(), new THREE.MeshStandardMaterial({ color: '#795438', roughness: 0.95 }), trees.length);
-  const fronds = new THREE.InstancedMesh(createPalmFrondGeometry(), new THREE.MeshStandardMaterial({ color: '#376b4d', roughness: 0.9, side: THREE.DoubleSide, vertexColors: true }), trees.length * 7);
+  const trees = generateForestLayout({ seed, heightAt, isWater: isInsideFreshwaterPond, count: 520, clearings });
+  const palms = trees.filter((tree) => tree.species === 'palm');
+  const seasonalForest = createForestVisuals(scene, trees.filter((tree) => tree.species !== 'palm'), { day });
+  const trunks = new THREE.InstancedMesh(createPalmTrunkGeometry(), new THREE.MeshStandardMaterial({ color: '#795438', roughness: 0.95 }), palms.length);
+  const fronds = new THREE.InstancedMesh(createPalmFrondGeometry(), new THREE.MeshStandardMaterial({ color: '#376b4d', roughness: 0.9, side: THREE.DoubleSide, vertexColors: true }), palms.length * 7);
   trunks.name = 'instanced palm trunks';
   fronds.name = 'instanced palm fronds';
   trunks.castShadow = true;
@@ -261,7 +258,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   fronds.receiveShadow = true;
   const treeDummy = new THREE.Object3D();
   const frondDummy = new THREE.Object3D();
-  trees.forEach((tree, treeIndex) => {
+  palms.forEach((tree, treeIndex) => {
     treeDummy.position.set(tree.x, tree.y, tree.z);
     treeDummy.rotation.y = tree.yaw;
     treeDummy.scale.setScalar(tree.scale);
@@ -314,7 +311,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const y = heightAt(x, z);
-    if (y < 2.5 || y > 27 || isInsideFreshwaterPond(x, z, 0.5) || random() < 0.43) continue;
+    if (y < 2.5 || y > 27 || isInsideFreshwaterPond(x, z, 0.5) || clearings.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius) || random() < 0.43) continue;
     grassDummy.position.set(x, y + 0.025, z);
     grassDummy.rotation.y = random() * TAU;
     const scale = 0.36 + random() * 0.58;
@@ -332,6 +329,13 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   const rockGeometry = new THREE.IcosahedronGeometry(1, 1);
   const rockMesh = new THREE.InstancedMesh(rockGeometry, new THREE.MeshStandardMaterial({ color: '#77817a', roughness: 1 }), 150);
   const dummy = new THREE.Object3D();
+  const rocks = [];
+  const rockClearings = [
+    { x: 0, z: 205, radius: 12 }, { x: -73, z: -103, radius: 16 },
+    { x: -188, z: -116, radius: 12 }, { x: 0, z: 235, radius: 10 },
+    { x: -61, z: -111, radius: 7 },
+    ...clearings.map((zone) => ({ ...zone, radius: zone.radius + 1.5 }))
+  ];
   let rockCount = 0;
   for (let attempt = 0; attempt < 500 && rockCount < 150; attempt += 1) {
     const angle = random() * TAU;
@@ -339,7 +343,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     const x = Math.cos(angle) * radius;
     const z = Math.sin(angle) * radius;
     const y = heightAt(x, z);
-    if (y < 0.8 || y > 58 || isInsideFreshwaterPond(x, z, 0.6) || random() < 0.55) continue;
+    if (y < 0.8 || y > 58 || isInsideFreshwaterPond(x, z, 0.6) || rockClearings.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius) || random() < 0.55) continue;
     const scaleX = 0.45 + random() * 1.9;
     const scaleY = 0.35 + random() * 1.0;
     const scaleZ = 0.55 + random() * 1.5;
@@ -349,6 +353,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     dummy.updateMatrix();
     rockMesh.setMatrixAt(rockCount, dummy.matrix);
     rockMesh.setColorAt(rockCount, new THREE.Color().setHSL(0.24 + random() * 0.08, 0.07 + random() * 0.11, 0.32 + random() * 0.22));
+    rocks.push({ x, y, z, radius: Math.max(scaleX, scaleZ) * 0.74, height: scaleY * 0.95, kind: 'boulder' });
     rockCount += 1;
   }
   rockMesh.count = rockCount;
@@ -357,14 +362,26 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   rockMesh.castShadow = true;
   rockMesh.receiveShadow = true;
   scene.add(rockMesh);
-  return { trees, trunks, fronds, grass, grassCount, trunkDummy: new THREE.Object3D(), frondDummy: new THREE.Object3D() };
+  const treeObstacles = trees.map((tree) => ({
+    type: 'circle', kind: 'tree', x: tree.x, z: tree.z, y: tree.y,
+    radius: tree.radius, height: tree.height
+  }));
+  const rockObstacles = rocks.map((rock) => ({
+    type: 'circle', kind: 'boulder', x: rock.x, z: rock.z, y: rock.y,
+    radius: rock.radius, height: rock.height
+  }));
+  return {
+    trees, palms, rocks, obstacles: [...treeObstacles, ...rockObstacles], seasonalForest,
+    trunks, fronds, grass, grassCount,
+    trunkDummy: new THREE.Object3D(), frondDummy: new THREE.Object3D()
+  };
 }
 
-function updateFoliage(foliage, elapsed, windSpeed) {
+function updateFoliage(foliage, elapsed, windSpeed, day = 1) {
   if (!foliage) return;
   const { trunkDummy, frondDummy } = foliage;
   const sway = Math.max(0.2, Math.min(2.4, 0.42 + windSpeed * 0.075));
-  foliage.trees.forEach((tree, treeIndex) => {
+  foliage.palms.forEach((tree, treeIndex) => {
     const gust = Math.sin(elapsed * 0.63 + tree.phase) * 0.035 * sway;
     trunkDummy.position.set(tree.x, tree.y, tree.z);
     trunkDummy.rotation.set(gust * 0.12, tree.yaw, -gust * 0.2);
@@ -385,6 +402,7 @@ function updateFoliage(foliage, elapsed, windSpeed) {
   foliage.fronds.instanceMatrix.needsUpdate = true;
   const grassShader = foliage.grass.material.userData.windShader;
   setGrassWindTime(grassShader, elapsed);
+  updateForestVisuals(foliage.seasonalForest, elapsed, day);
 }
 
 
@@ -510,7 +528,26 @@ function createWreck(scene) {
   return group;
 }
 
-function createResources(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)) {
+function makeWaterfallClearings(waterfall) {
+  if (!waterfall?.flowRoute?.length) return [];
+  const clearings = [
+    { x: waterfall.profile.x, z: waterfall.profile.crestZ, radius: 7.5 },
+    { x: waterfall.profile.x, z: waterfall.profile.plungeZ, radius: waterfall.profile.poolRadius + 2.5 }
+  ];
+  for (let index = 0; index < waterfall.flowRoute.length - 1; index += 1) {
+    const start = waterfall.flowRoute[index];
+    const end = waterfall.flowRoute[index + 1];
+    const distance = Math.hypot(end.x - start.x, end.z - start.z);
+    const steps = Math.max(1, Math.ceil(distance / 3));
+    for (let step = 0; step <= steps; step += 1) {
+      const t = step / steps;
+      clearings.push({ x: start.x + (end.x - start.x) * t, z: start.z + (end.z - start.z) * t, radius: 3.2 });
+    }
+  }
+  return clearings;
+}
+
+function createResources(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed), clearings = []) {
   const random = seededRandom(seed + 991);
   const nodes = [];
   const materials = {
@@ -529,7 +566,7 @@ function createResources(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, 
   };
   const addNode = (type, x, z, scale = 1, yaw = 0) => {
     const y = heightAt(x, z);
-    if (y < 0.1 || y > 50 || isInsideFreshwaterPond(x, z, 0.8)) return;
+    if (y < 0.1 || y > 50 || isInsideFreshwaterPond(x, z, 0.8) || clearings.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.radius + 0.8)) return;
     const low = ['stick', 'driftwood', 'bamboo', 'palmLeaf', 'fiber'].includes(type);
     nodes.push({
       position: new THREE.Vector3(x, y + (low ? 0.2 : 0.42), z),
@@ -800,7 +837,7 @@ function createProceduralCompanion(species) {
 export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () => {}, onFeedback = () => {} } = {}) {
   const savedState = get(gameState);
   const savedPlayer = savedState.player || {};
-  const savedCompanion = normalizeCompanion(savedState.companion);
+  const savedCompanion = companionOrDefault(savedState.companion);
   const initialQuality = get(settings).quality || 'balanced';
   let quality = initialQuality;
   let basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
@@ -824,11 +861,13 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let lightningStrength = 0;
   const world = createTerrain(SEED);
   const freshwaterPonds = carveFreshwaterBasins(world.geometry, { seed: SEED });
+  const initialTerrainHeight = (x, z) => terrainSurfaceHeightAt(world.geometry, x, z);
+  carveWaterfallChannel(world.geometry, initialTerrainHeight);
   scene.add(world);
   const terrainHeight = (x, z) => terrainSurfaceHeightAt(world.geometry, x, z);
   const settlerSimulation = createSettlerSimulation({ seed: SEED, heightAt: terrainHeight });
   const clanCamps = createClanCamps(scene, terrainHeight);
-  createClanActivityVisuals(scene, terrainHeight);
+  const clanActivity = createClanActivityVisuals(scene, terrainHeight);
   const sky = makeSky(scene);
   const signalGlint = new THREE.Mesh(
     new THREE.SphereGeometry(0.48, 14, 10),
@@ -841,7 +880,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let signalGlintAimed = Boolean(savedState.signal?.mirrorAligned);
   scene.add(signalGlint);
   const water = createOcean(scene);
-  const foliage = addFoliage(scene, SEED, terrainHeight);
+  const waterfall = createWaterfallVisuals(scene, terrainHeight, { spring: freshwaterPonds.find((pond) => pond.id === 'veilwater-spring') });
+  const waterfallClearings = makeWaterfallClearings(waterfall);
+  const foliage = addFoliage(scene, SEED, terrainHeight, savedState.day || 1, waterfallClearings);
   const wildlife = createWildlifeVisuals(scene, { seed: SEED, heightAt: terrainHeight, trees: foliage.trees, ponds: freshwaterPonds });
   const clouds = addClouds(scene);
   const gulls = addGulls(scene);
@@ -890,9 +931,17 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
   });
-  const resources = createResources(scene, SEED, terrainHeight);
+  const resources = createResources(scene, SEED, terrainHeight, waterfallClearings);
   const depleted = new Set(savedState.depletedResources || []);
   for (const node of resources) if (depleted.has(node.userData.resourceId)) setInstancedResourceVisible(node, false);
+  const resourceObstacles = resources
+    .filter((node) => node.userData.resource === 'stone')
+    .map((node) => ({ type: 'circle', kind: 'stone', x: node.position.x, z: node.position.z, y: node.position.y, radius: 0.42, height: 0.5, source: node }));
+  const waterfallObstacles = (waterfall?.stones || []).map((rock) => ({
+    type: 'circle', kind: 'boulder', x: rock.position.x, z: rock.position.z,
+    y: terrainHeight(rock.position.x, rock.position.z), radius: Math.max(rock.scale.x, rock.scale.z) * 0.78, height: rock.scale.y * 1.1
+  }));
+  const worldObstacles = [...foliage.obstacles, ...resourceObstacles, ...waterfallObstacles, ...clanActivity.obstacles, ...clanCamps.obstacles];
   const builtVisuals = new Map();
   let raftVisual = null;
   for (const piece of savedState.built || []) {
@@ -1049,6 +1098,16 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     return settlerSimulation.nearest(player.x, player.z, within);
   }
 
+  function nearestGate(within = Infinity) {
+    let selected = null;
+    let distance = within;
+    for (const gate of clanActivity.gates) {
+      const next = Math.hypot(gate.x - player.x, gate.z - player.z);
+      if (next < distance) { selected = gate; distance = next; }
+    }
+    return selected ? { gate: selected, distance } : null;
+  }
+
   function releaseCompanionVisual() {
     petLoadToken += 1;
     petLoadingSpecies = null;
@@ -1062,9 +1121,24 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     petSpecies = null;
   }
 
+  function attachProceduralCompanion(species) {
+    if (petVisual?.userData.proceduralCompanion && petSpecies === species) return petVisual;
+    if (petVisual) {
+      scene.remove(petVisual);
+      disposeSceneResources(petVisual);
+    }
+    petAnimator?.dispose();
+    petAnimator = null;
+    petVisual = createProceduralCompanion(species);
+    petSpecies = species;
+    scene.add(petVisual);
+    return petVisual;
+  }
+
   function loadCompanionModel(species) {
-    if (!species || destroyed || (petSpecies === species && petVisual) || petLoadingSpecies === species) return;
-    releaseCompanionVisual();
+    if (!species || destroyed || (petSpecies === species && petVisual && !petVisual.userData.proceduralCompanion) || petLoadingSpecies === species) return;
+    const keepVisibleFallback = petVisual?.userData.proceduralCompanion && petSpecies === species;
+    if (!keepVisibleFallback) releaseCompanionVisual();
     const token = petLoadToken;
     petLoadingSpecies = species;
     gltfAssets.loader.load(`/models/animals/animal-${species}.glb`, (gltf) => {
@@ -1078,9 +1152,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const sourceHeight = bounds.getSize(new THREE.Vector3()).y;
       if (!Number.isFinite(sourceHeight) || sourceHeight < 0.2) {
         disposeSceneResources(model);
-        const fallback = createProceduralCompanion(species);
-        scene.add(fallback);
-        petVisual = fallback;
+        if (!petVisual?.userData.proceduralCompanion) attachProceduralCompanion(species);
         petSpecies = species;
         petLoadingSpecies = null;
         return;
@@ -1098,6 +1170,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const root = new THREE.Group();
       root.name = `${species} companion`;
       root.add(model);
+      if (petVisual) {
+        scene.remove(petVisual);
+        disposeSceneResources(petVisual);
+      }
       scene.add(root);
       petVisual = root;
       petAnimator = createCompanionAnimator(model, gltf.animations || []);
@@ -1107,29 +1183,24 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     }, undefined, (error) => {
       if (destroyed || token !== petLoadToken || selectedCompanionSpecies !== species) return;
       console.warn(`The ${species} companion model could not be loaded; using its procedural fallback.`, error);
-      const fallback = createProceduralCompanion(species);
-      scene.add(fallback);
-      petVisual = fallback;
+      if (!petVisual?.userData.proceduralCompanion) attachProceduralCompanion(species);
       petSpecies = species;
       petLoadingSpecies = null;
     });
   }
 
   function syncCompanionState(value) {
-    const choice = normalizeCompanion(value);
-    const key = choice ? `${choice.species}:${choice.mode}` : 'none';
+    const choice = companionOrDefault(value);
+    const key = `${choice.species}:${choice.mode}`;
     if (key === companionChoiceKey) return;
-    const speciesChanged = choice?.species !== selectedCompanionSpecies;
+    const speciesChanged = choice.species !== selectedCompanionSpecies;
     companionChoiceKey = key;
-    selectedCompanionSpecies = choice?.species || null;
-    selectedCompanionMode = choice?.mode || 'follow';
-    if (!choice) {
-      companionRuntime = null;
-      releaseCompanionVisual();
-      return;
-    }
+    selectedCompanionSpecies = choice.species;
+    selectedCompanionMode = choice.mode;
     if (!companionRuntime || speciesChanged) companionRuntime = createCompanionRuntime(player, terrainHeight, currentTide);
-    if (speciesChanged || (!petVisual && petLoadingSpecies !== choice.species)) loadCompanionModel(choice.species);
+    if (speciesChanged) releaseCompanionVisual();
+    if (!petVisual || speciesChanged) attachProceduralCompanion(choice.species);
+    if (speciesChanged || (!petLoadingSpecies && petVisual?.userData.proceduralCompanion)) loadCompanionModel(choice.species);
   }
 
   function chooseCompanion(species) {
@@ -1210,9 +1281,16 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     }
   }
 
+  function toggleClanGate(gate) {
+    const opened = setClanGateOpen(gate, !gate.opened);
+    gameState.notify(`${gate.clan.name} gate ${opened ? 'opened' : 'closed'}.`, 'success');
+    return opened;
+  }
+
   function updateActionHint() {
     const near = nearestResource();
     const nearbySettler = nearestSettler(4.6);
+    const nearbyGate = nearestGate(4.2);
     const shouldTalk = Boolean(nearbySettler && nearbySettler.distance < 4.6 && (!near.node || nearbySettler.distance < near.distance));
     let action = { label: 'Gather', icon: '✦', kind: 'gather', enabled: near.distance < 4.6 };
     if (player.swimming) action = { label: 'Swim', icon: '↗', kind: 'swim', enabled: true };
@@ -1225,7 +1303,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const speaker = nearbySettler.settler;
       action = { label: `Talk to ${speaker.name.split(' ').at(-1)}`, icon: speaker.clan.badge, kind: 'talk', enabled: true };
     }
-    setHighlightedResource(!player.swimming && !shouldTalk && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
+    if (nearbyGate && !player.swimming) {
+      action = { label: nearbyGate.gate.opened ? 'Close gate' : 'Open gate', icon: '⌑', kind: 'gate', enabled: true };
+    }
+    setHighlightedResource(!player.swimming && !shouldTalk && !nearbyGate && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
     gameState.update((state) => ({ ...state, activeAction: action }));
   }
 
@@ -1262,6 +1343,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const voyage = get(gameState).raft;
     if (voyage?.aboard) return disembarkRaft();
     if (voyage?.launched && Math.hypot(voyage.x - player.x, voyage.z - player.z) < 7.5) return boardRaft();
+    const nearbyGate = nearestGate(4.2);
+    if (nearbyGate && !player.swimming) { toggleClanGate(nearbyGate.gate); return; }
     const near = nearestResource();
     const nearbySettler = nearestSettler(4.6);
     if (nearbySettler && (!near.node || nearbySettler.distance < near.distance)) {
@@ -1782,8 +1865,19 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         facingDirectionX = player.vx;
         facingDirectionZ = player.vz;
       }
-      player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
-      player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
+      if (player.swimming) {
+        player.x = clamp(player.x + player.vx * dt, -WORLD_HALF, WORLD_HALF);
+        player.z = clamp(player.z + player.vz * dt, -WORLD_HALF, WORLD_HALF);
+      } else {
+        const movement = moveCircleWithObstacles(
+          { x: player.x, z: player.z }, player.vx * dt, player.vz * dt, worldObstacles,
+          { radius: 0.42, footY: player.y, worldHalf: WORLD_HALF }
+        );
+        player.x = movement.x;
+        player.z = movement.z;
+        if (movement.blockedX) player.vx = 0;
+        if (movement.blockedZ) player.vz = 0;
+      }
       const height = terrainHeight(player.x, player.z);
       const oceanAtPlayer = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
       const landed = height > oceanAtPlayer.height + 0.15 ? height : oceanAtPlayer.height - 0.56;
@@ -1972,8 +2066,13 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     water.material.uniforms.uFogDensity.value = lighting.fogDensity;
     updateClouds(clouds, delta);
     const wind = weatherForcing(weatherType).wind;
-    updateFoliage(foliage, player.elapsed, wind);
-    updateClanCamps(clanCamps, player.elapsed, wind);
+    updateFoliage(foliage, player.elapsed, wind, islandDay);
+    updateClanCamps(clanCamps, player.elapsed, wind, lighting.daylight);
+    const motionPreferences = get(settings);
+    updateWaterfallVisuals(waterfall, player.elapsed, {
+      reducedMotion: motionPreferences.reducedMotion,
+      reduceFlashes: motionPreferences.reduceFlashes
+    });
     for (const bird of gulls) {
       const data = bird.userData;
       data.angle += delta * data.speed;

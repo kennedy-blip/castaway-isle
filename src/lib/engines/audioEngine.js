@@ -1,5 +1,6 @@
 import { AUDIO_MIX_DEFAULTS, normalizeAudioMix } from './audioMix.js';
 import { publishCaption } from '../stores/captions.js';
+import { WATERFALL_AUDIO_POSITION } from './waterfallVisuals.js';
 export { AUDIO_MIX_DEFAULTS, normalizeAudioMix } from './audioMix.js';
 
 const clamp = (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value));
@@ -605,7 +606,7 @@ export function createAudioEngine({
     running = true;
     loopNoise('ocean', { bus: ambienceBus, filterType: 'lowpass', frequency: 620, gain: 0.12, q: 0.42 });
     loopNoise('wind', { bus: ambienceBus, filterType: 'lowpass', frequency: 1450, gain: 0.045, q: 0.55 });
-    loopNoise('waterfall', { bus: ambienceBus, filterType: 'bandpass', frequency: 420, gain: 0.08, position: { x: -73, y: 8, z: -103 }, q: 0.34, maxDistance: 310 });
+    loopNoise('waterfall', { bus: ambienceBus, filterType: 'bandpass', frequency: 420, gain: 0.08, position: WATERFALL_AUDIO_POSITION, q: 0.34, maxDistance: 310 });
     applyWorldAmbience();
     startMusic();
     scheduleNatureEvent();
@@ -624,9 +625,9 @@ export function createAudioEngine({
     setLoopLevel('wind', 0.033 * weatherScale * (night ? 0.88 : 1));
     if (world.position) setListenerPosition(world.position);
     const waterfall = ambienceLoops.waterfall;
-    if (waterfall?.panner) setPannerPosition(waterfall.panner, { x: -73, y: 8, z: -103 });
+    if (waterfall?.panner) setPannerPosition(waterfall.panner, WATERFALL_AUDIO_POSITION);
     else if (waterfall && world.position) {
-      const distance = distance3D(world.position, { x: -73, y: 8, z: -103 });
+      const distance = distance3D(world.position, WATERFALL_AUDIO_POSITION);
       setLoopLevel('waterfall', 0.11 * clamp(1 - distance / 300, 0, 1));
     }
     const underwater = world.diving ? 1 : world.swimming ? 0.46 : 0;

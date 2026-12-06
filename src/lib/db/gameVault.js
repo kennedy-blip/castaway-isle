@@ -2,7 +2,7 @@ import { get } from 'svelte/store';
 import { gameState, initialGameState } from '../stores/game.js';
 import { migrateMysteryProgress, normalizeMysteryJournal } from '../engines/mystery.js';
 import { reconcileRetentionProgress } from '../engines/retention.js';
-import { normalizeCompanion } from '../engines/companionAI.js';
+import { companionOrDefault } from '../engines/companionAI.js';
 import { flushPendingRetentionEvents, recordRetentionEvent } from '../engines/retentionRuntime.js';
 import { mergeAccessibleSettings, settings } from '../stores/settings.js';
 import { theme } from '../stores/theme.js';
@@ -44,7 +44,7 @@ export async function restoreGame() {
   if (world?.game) gameState.set({
     ...structuredClone(initialGameState),
     ...reconcileRetentionProgress(migrateMysteryProgress(world.game)),
-    companion: normalizeCompanion(world.game.companion),
+    companion: companionOrDefault(world.game.companion),
     gameReady: false
   });
   return { profile, world, storage: storageMode() };
@@ -52,7 +52,7 @@ export async function restoreGame() {
 
 export async function saveCurrentState() {
   const state = get(gameState);
-  const savedGame = { ...state, companion: normalizeCompanion(state.companion) };
+  const savedGame = { ...state, companion: companionOrDefault(state.companion) };
   const profile = {
     id: 'main', role: get(role), theme: get(theme), preset: state.preset, settings: get(settings),
     achievements: (state.retention?.achievementUnlocks || []).map((item) => item.id),

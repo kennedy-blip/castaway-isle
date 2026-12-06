@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   companionFollowPoint,
+  companionOrDefault,
   createCompanionChoice,
   createCompanionRuntime,
   normalizeCompanion,
@@ -10,6 +11,8 @@ import {
 } from './companionAI.js';
 
 test('companion choice is limited to dog or cat and normalizes saved follow mode', () => {
+  assert.deepEqual(companionOrDefault(null), { species: 'dog', mode: 'follow' });
+  assert.deepEqual(companionOrDefault({ species: 'cat', mode: 'stay' }), { species: 'cat', mode: 'stay' });
   assert.deepEqual(createCompanionChoice('dog'), { species: 'dog', mode: 'follow' });
   assert.deepEqual(createCompanionChoice('cat', { species: 'dog', mode: 'stay' }), { species: 'cat', mode: 'stay' });
   assert.equal(createCompanionChoice('parrot'), null);
@@ -18,11 +21,20 @@ test('companion choice is limited to dog or cat and normalizes saved follow mode
   assert.deepEqual(setCompanionMode(null, 'stay'), null);
 });
 
-test('the follow point stays beside and behind the player as their heading changes', () => {
+test('the follow point keeps the pet beside the player and visible in first-person', () => {
   const facingNorth = companionFollowPoint({ x: 0, z: 0, yaw: 0 });
-  assert.ok(facingNorth.z > 1, 'the pet waits behind a survivor facing north');
+  assert.ok(facingNorth.x < -1, 'the dog stays in a clear side lane instead of hiding behind the survivor');
+  assert.ok(facingNorth.z > 0, 'the third-person follow point remains just behind the player');
   const facingEast = companionFollowPoint({ x: 0, z: 0, yaw: Math.PI / 2 });
-  assert.ok(facingEast.x < -1, 'the offset rotates with the player instead of staying on a world axis');
+  assert.ok(facingEast.z < -1, 'the side offset rotates with the player instead of staying on a world axis');
+  const firstPerson = companionFollowPoint({ x: 0, z: 0, yaw: 0, firstPerson: true });
+  assert.ok(firstPerson.z < -2.8 && firstPerson.x < 0, 'first-person places the pet ahead-left within the player view');
+  const horizontalAngle = Math.atan2(Math.abs(firstPerson.x), Math.abs(firstPerson.z));
+  const narrowPortraitHalfFov = Math.atan(Math.tan(25 * Math.PI / 180) * (9 / 16));
+  assert.ok(horizontalAngle < narrowPortraitHalfFov, 'the companion remains on-screen at minimum field of view in a portrait viewport');
+  const horizontalDistance = Math.hypot(firstPerson.x, firstPerson.z);
+  const catCenterAngle = Math.atan2(1.57 - 0.78 / 2, horizontalDistance);
+  assert.ok(catCenterAngle < 25 * Math.PI / 180, 'the smaller cat silhouette clears the lower edge at the minimum vertical field of view');
 });
 
 test('dog and cat catch up smoothly, stay on safe ground, and obey a stay command', () => {

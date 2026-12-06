@@ -1,5 +1,6 @@
 export const COMPANION_SPECIES = Object.freeze(['dog', 'cat']);
 export const COMPANION_MODES = Object.freeze(['follow', 'stay']);
+export const DEFAULT_COMPANION = Object.freeze({ species: 'dog', mode: 'follow' });
 
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const numberOr = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
@@ -10,6 +11,11 @@ export function normalizeCompanion(value) {
     species: value.species,
     mode: COMPANION_MODES.includes(value.mode) ? value.mode : 'follow'
   };
+}
+
+/** Use for fresh worlds and old saves that predate the companion feature. */
+export function companionOrDefault(value) {
+  return normalizeCompanion(value) || { ...DEFAULT_COMPANION };
 }
 
 export function createCompanionChoice(species, previous = null) {
@@ -23,15 +29,20 @@ export function setCompanionMode(companion, mode) {
   return { ...normalized, mode };
 }
 
-export function companionFollowPoint(player, distance = 1.35, side = 0.62) {
+export function companionFollowPoint(player, distance = 0.38, side = 1.05) {
   const yaw = numberOr(player?.yaw);
   const forwardX = Math.sin(yaw);
   const forwardZ = -Math.cos(yaw);
   const rightX = Math.cos(yaw);
   const rightZ = Math.sin(yaw);
+  // In first-person the pet stays far enough ahead that its body clears the
+  // lower edge of the view, while a small side offset keeps it visible on a
+  // narrow portrait viewport instead of hiding behind the survivor.
+  const followDistance = player?.firstPerson ? -2.9 : distance;
+  const followSide = player?.firstPerson ? 0.6 : side;
   return {
-    x: numberOr(player?.x) - forwardX * distance - rightX * side,
-    z: numberOr(player?.z) - forwardZ * distance - rightZ * side
+    x: numberOr(player?.x) - forwardX * followDistance - rightX * followSide,
+    z: numberOr(player?.z) - forwardZ * followDistance - rightZ * followSide
   };
 }
 
@@ -69,7 +80,7 @@ export function createCompanionRuntime(player, heightAt, seaLevel = 0) {
   };
 }
 
-/** Lightweight ground-follow steering; the pet stays in its own lane behind the survivor. */
+/** Lightweight ground-follow steering; the pet stays in its chosen lane beside or ahead of the survivor. */
 export function stepCompanion(runtime, player, {
   dt = 1 / 60,
   species = 'dog',
