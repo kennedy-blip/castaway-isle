@@ -66,6 +66,28 @@ function createElderDetails(rig, clan) {
   }
 }
 
+function createActivityBadgeTexture(clan, activity) {
+  if (typeof document === 'undefined' || !activity) return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 280;
+  canvas.height = 72;
+  const context = canvas.getContext('2d');
+  if (!context) return null;
+  context.fillStyle = 'rgba(7, 23, 25, 0.84)';
+  context.fillRect(2, 2, 276, 68);
+  context.strokeStyle = clan.color;
+  context.lineWidth = 4;
+  context.strokeRect(3, 3, 274, 66);
+  context.fillStyle = clan.accent;
+  context.font = '600 24px system-ui, sans-serif';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillText(activity.toUpperCase(), 140, 36, 256);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 function createClanBadgeTexture(clan) {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -151,9 +173,19 @@ export function createSettlerActors(scene, prototypeRig, clips, settlers) {
       badge.visible = false;
       actor.add(badge);
     }
+    const activityTexture = createActivityBadgeTexture(clan, settler.worksite?.activity);
+    let activityMarker = null;
+    if (activityTexture) {
+      activityMarker = new THREE.Sprite(new THREE.SpriteMaterial({ map: activityTexture, transparent: true, depthWrite: false }));
+      activityMarker.name = `${settler.name} work activity`;
+      activityMarker.scale.set(1.05, 0.27, 1);
+      activityMarker.position.set(0, 2.52, 0);
+      activityMarker.visible = false;
+      actor.add(activityMarker);
+    }
 
     scene.add(actor);
-    return { state: settler, group: actor, rig, animator, badge, shadowEnabled: true };
+    return { state: settler, group: actor, rig, animator, badge, activityMarker, shadowEnabled: true };
   });
 }
 

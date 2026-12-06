@@ -72,6 +72,9 @@ test('service worker versions its cache by deployment and keeps offline shell/mo
   assert.ok(await cache.match('/'));
   assert.ok(await cache.match('/manifest.webmanifest'));
   assert.ok(await cache.match('/models/castaway-human.glb'));
+  assert.ok(await cache.match('/models/animals/animal-dog.glb'));
+  assert.ok(await cache.match('/models/animals/animal-cat.glb'));
+  assert.ok(await cache.match('/models/animals/Textures/colormap.png'));
 });
 
 test('install precaches same-origin app chunks referenced by the offline shell', async () => {

@@ -2,6 +2,7 @@ import { get } from 'svelte/store';
 import { gameState } from '../stores/game.js';
 import { migrateMysteryProgress } from '../engines/mystery.js';
 import { reconcileRetentionProgress } from '../engines/retention.js';
+import { normalizeCompanion } from '../engines/companionAI.js';
 import { mergeAccessibleSettings, settings } from '../stores/settings.js';
 import { theme } from '../stores/theme.js';
 import { role } from '../stores/role.js';
@@ -42,7 +43,7 @@ export async function createSavePayload(extra = {}) {
     role: get(role),
     theme: get(theme),
     settings: get(settings),
-    game: get(gameState),
+    game: { ...get(gameState), companion: normalizeCompanion(get(gameState).companion) },
     ...extra
   };
   return serialize(payload);
@@ -70,6 +71,7 @@ export function importSavePayload(serializedPayload) {
   gameState.set({
     ...get(gameState),
     ...reconcileRetentionProgress(migrateMysteryProgress(payload.game)),
+    companion: normalizeCompanion(payload.game.companion),
     gameReady: true
   });
   if (payload.settings) {

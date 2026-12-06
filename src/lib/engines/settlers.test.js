@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTerrainGeometry, terrainSurfaceHeightAt } from './terrain.js';
-import { createSettlerSimulation, ISLAND_CLANS, ISLAND_SETTLERS, sampleSettlerGround, SETTLER_FOOT_OFFSET } from './settlers.js';
+import { createSettlerSimulation, CLAN_WORKSITES, ISLAND_CLANS, ISLAND_SETTLERS, sampleSettlerGround, SETTLER_FOOT_OFFSET } from './settlers.js';
 
 const SEED = 41041;
 
@@ -19,6 +19,27 @@ test('island settlers form three named clans with one styled elder in each', () 
     assert.equal(elder.wearsCape, true);
     assert.equal(elder.carriesStaff, true);
   }
+});
+
+test('every settler has a worksite and clan members visibly cycle through assigned activities', () => {
+  const assigned = ISLAND_SETTLERS.map((settler) => settler.worksiteId);
+  assert.equal(CLAN_WORKSITES.length, ISLAND_SETTLERS.length);
+  assert.equal(assigned.filter(Boolean).length, ISLAND_SETTLERS.length);
+  assert.equal(new Set(assigned).size, CLAN_WORKSITES.length);
+  assert.ok(CLAN_WORKSITES.every((site) => ISLAND_CLANS.some((clan) => clan.id === site.clanId)));
+  const worksiteById = new Map(CLAN_WORKSITES.map((site) => [site.id, site]));
+  assert.ok(ISLAND_SETTLERS.every((settler) => worksiteById.get(settler.worksiteId)?.clanId === settler.clanId));
+
+  const simulation = createSettlerSimulation({ seed: SEED, heightAt: () => 10 });
+  assert.ok(simulation.settlers.every((settler) => settler.worksite?.id === settler.worksiteId));
+  const visited = new Set();
+  for (let step = 0; step < 12000 && visited.size < CLAN_WORKSITES.length; step += 1) {
+    simulation.update(0.1);
+    for (const settler of simulation.settlers) {
+      if (settler.activitySiteId) visited.add(settler.activitySiteId);
+    }
+  }
+  assert.deepEqual([...visited].sort(), [...assigned].sort(), 'each member reaches their own worksite and reports the site activity');
 });
 
 test('settlers wander deterministically while staying on dry, walkable ground in clan territory', (t) => {

@@ -29,6 +29,7 @@ test('audio and accessibility settings are saved to and restored from the existi
     fieldOfView: 78
   };
   try {
+    gameState.patch({ companion: { species: 'dog', mode: 'stay' } });
     settings.set({
       ...initialSettings,
       volume: 0.67,
@@ -38,6 +39,8 @@ test('audio and accessibility settings are saved to and restored from the existi
       ...accessibilitySettings
     });
     await saveCurrentState();
+    const savedWorld = await getRecord('island_worlds', 'primary');
+    assert.deepEqual(savedWorld.game.companion, { species: 'dog', mode: 'stay' });
     const profile = await getRecord('castaway_profile', 'main');
     assert.deepEqual(
       [profile.settings.volume, profile.settings.musicVolume, profile.settings.sfxVolume, profile.settings.ambienceVolume],
@@ -48,7 +51,9 @@ test('audio and accessibility settings are saved to and restored from the existi
     }
 
     settings.set(initialSettings);
+    gameState.patch({ companion: null });
     await restoreGame();
+    assert.deepEqual(get(gameState).companion, { species: 'dog', mode: 'stay' });
     const restored = get(settings);
     assert.deepEqual(
       [restored.volume, restored.musicVolume, restored.sfxVolume, restored.ambienceVolume],

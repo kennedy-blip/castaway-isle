@@ -36,6 +36,13 @@ export function createHumanAnimator(root, animationClips = []) {
     update: (dt) => mixer.update(dt),
     hasClip: (name) => clips.has(name),
     duration: (name) => clips.get(name)?.duration || 0.7,
-    get activeName() { return activeName; }
+    get activeName() { return activeName; },
+    dispose() {
+      mixer.stopAllAction();
+      mixer.uncacheRoot(root);
+      actions.clear();
+      activeAction = null;
+      activeName = null;
+    }
   };
 }

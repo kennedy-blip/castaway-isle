@@ -9,6 +9,7 @@ test('accessible settings are included in save exports and normalized when impor
   const initialSettings = get(settings);
   const initialGame = get(gameState);
   try {
+    gameState.patch({ companion: { species: 'cat', mode: 'stay' } });
     settings.set({
       ...initialSettings,
       captionsEnabled: false,
@@ -32,6 +33,7 @@ test('accessible settings are included in save exports and normalized when impor
     });
 
     const payload = await createSavePayload();
+    assert.deepEqual(payload.game.companion, { species: 'cat', mode: 'stay' });
     assert.equal(payload.settings.captionsEnabled, false);
     assert.equal(payload.settings.captionSize, 175);
     assert.equal(payload.settings.colorPalette, 'tritanopia');
@@ -60,6 +62,13 @@ test('accessible settings are included in save exports and normalized when impor
     assert.equal(restored.reducedMotion, true);
     assert.equal(restored.reducedMotionExplicit, true);
     assert.equal(restored.fieldOfView, 100);
+    assert.deepEqual(get(gameState).companion, { species: 'cat', mode: 'stay' });
+
+    const legacyPayload = structuredClone(payload);
+    delete legacyPayload.game.companion;
+    gameState.patch({ companion: { species: 'dog', mode: 'follow' } });
+    await importSaveFile({ text: async () => JSON.stringify(legacyPayload) });
+    assert.equal(get(gameState).companion, null, 'an older save without companion state clears any stale current pet');
   } finally {
     settings.set(initialSettings);
     gameState.set(initialGame);

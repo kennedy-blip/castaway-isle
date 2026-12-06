@@ -3,7 +3,13 @@ const rawVersion = new URL(self.location.href).searchParams.get('v') || 'dev';
 const CACHE_VERSION = /^[a-z\d._-]{1,80}$/i.test(rawVersion) ? rawVersion : 'dev';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const MAX_CACHE_ENTRIES = 180;
-const CORE = ['/manifest.webmanifest', '/models/castaway-human.glb'];
+const CORE = [
+  '/manifest.webmanifest',
+  '/models/castaway-human.glb',
+  '/models/animals/animal-dog.glb',
+  '/models/animals/animal-cat.glb',
+  '/models/animals/Textures/colormap.png'
+];
 const STATIC_ASSET = /\.(?:avif|bin|css|gif|glb|gltf|ico|jpe?g|js|json|m4a|mjs|mp3|ogg|otf|png|svg|ttf|wasm|wav|webmanifest|webp|woff2?)$/i;
 let cacheWriteQueue = Promise.resolve();
 
