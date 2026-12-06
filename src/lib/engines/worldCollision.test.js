@@ -27,6 +27,15 @@ test('closed fence segments block, an open gate becomes passable, and a jump can
   assert.ok(jumped.z < -0.9, 'a jump higher than the fence clears it');
 });
 
+test('an actor already wedged inside a fence collider can retreat instead of being locked in place', () => {
+  const fence = { type: 'segment', x1: -2, z1: 0, x2: 2, z2: 0, radius: 0.16, y: 0, height: 1.1 };
+  const trapped = { x: 0, z: 0.22 };
+  assert.equal(isPositionBlocked(trapped.x, trapped.z, [fence], { radius: 0.4, footY: 0 }), true);
+  const escape = moveCircleWithObstacles(trapped, 0, 0.8, [fence], { radius: 0.4, footY: 0 });
+  assert.ok(escape.z > 0.55, 'a move that reduces collider overlap is allowed through the fence line');
+  assert.equal(isPositionBlocked(escape.x, escape.z, [fence], { radius: 0.4, footY: 0 }), false);
+});
+
 test('depleted resource stones stop colliding and movement cannot tunnel through a narrow obstacle', () => {
   const source = { visible: true, userData: { available: true } };
   const obstacle = { type: 'circle', x: 0, z: 0, radius: 0.18, y: 0, height: 0.6, source };

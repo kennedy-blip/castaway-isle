@@ -1,5 +1,6 @@
 import { islandHeightAt } from './noise.js';
 import { normalizeSeed, xoshiro128ss } from './islandWorldgen.js';
+import { findWalkablePath, isPositionBlocked, moveCircleWithObstacles } from './worldCollision.js';
 
 export const SETTLER_GROUND_CLEARANCE = 1.05;
 export const SETTLER_MAX_SLOPE = 1.7;
@@ -117,9 +118,10 @@ export function sampleSettlerGround(x, z, heightAt = islandHeightAt, seaLevel = 
 
 function seededRange(random, min, max) { return min + random.next() * (max - min); }
 
-export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightAt, seaLevel = 0 } = {}) {
+export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightAt, seaLevel = 0, homes = [], obstacles = [] } = {}) {
   const random = xoshiro128ss(normalizeSeed(seed) ^ 0x4e504353);
   const sample = (x, z, level = seaLevel) => sampleSettlerGround(x, z, heightAt, level);
+  const homeByResident = new Map((homes || []).filter((home) => home?.residentId && home?.interior).map((home) => [home.residentId, home]));
 
   function findStart(x, z, clan) {
     const direct = sample(x, z);
@@ -151,6 +153,7 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
     return {
       ...profile,
       clan,
+      home: homeByResident.get(profile.id) || null,
       homeX: clan.home.x,
       homeZ: clan.home.z,
       x: start.x,
@@ -165,22 +168,89 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       travelSpeed: profile.speed,
       pause: seededRange(random, 0.1, 2.2),
       patrolIndex: Math.floor(random.next() * 8),
-      planTime: 0
+      planTime: 0,
+      route: null,
+      routeIndex: 0,
+      visitedHomeId: null,
+      needsHomeExit: false
     };
   });
 
   const isInsideTerritory = (settler, x, z) => Math.hypot(x - settler.homeX, z - settler.homeZ) <= settler.clan.roamRadius;
 
+  function nearbyObstacles(start, end, radius = 0.32) {
+    const minX = Math.min(start.x, end.x);
+    const maxX = Math.max(start.x, end.x);
+    const minZ = Math.min(start.z, end.z);
+    const maxZ = Math.max(start.z, end.z);
+    return obstacles.filter((obstacle) => {
+      const extent = Math.max(0, Number(obstacle.radius) || 0) + radius;
+      const bounds = obstacle.type === 'segment'
+        ? { minX: Math.min(obstacle.x1, obstacle.x2) - extent, maxX: Math.max(obstacle.x1, obstacle.x2) + extent,
+          minZ: Math.min(obstacle.z1, obstacle.z2) - extent, maxZ: Math.max(obstacle.z1, obstacle.z2) + extent }
+        : { minX: obstacle.x - extent, maxX: obstacle.x + extent, minZ: obstacle.z - extent, maxZ: obstacle.z + extent };
+      return bounds.maxX >= minX && bounds.minX <= maxX && bounds.maxZ >= minZ && bounds.minZ <= maxZ;
+    });
+  }
+
   function pathIsWalkable(settler, target, level) {
     const distance = Math.hypot(target.x - settler.x, target.z - settler.z);
-    const steps = Math.max(1, Math.ceil(distance / 2.5));
+    const steps = Math.max(1, Math.ceil(distance / 0.65));
+    const start = { x: settler.x, z: settler.z };
+    const routeObstacles = nearbyObstacles(start, target);
     for (let step = 1; step <= steps; step += 1) {
       const t = step / steps;
       const x = settler.x + (target.x - settler.x) * t;
       const z = settler.z + (target.z - settler.z) * t;
-      if (!isInsideTerritory(settler, x, z) || !sample(x, z, level)) return false;
+      const ground = sample(x, z, level);
+      if (!isInsideTerritory(settler, x, z) || !ground
+        || isPositionBlocked(x, z, routeObstacles, { radius: 0.28, footY: ground.y + SETTLER_FOOT_OFFSET })) return false;
     }
     return true;
+  }
+
+  function planHomePath(settler, destination, level, targetDetails) {
+    if (!settler?.home || !destination) return false;
+    const route = findWalkablePath({ x: settler.x, z: settler.z }, destination, obstacles, {
+      radius: 0.28,
+      cellSize: 0.25,
+      padding: targetDetails.homeExit ? 5 : 15,
+      snapRadius: 2.4,
+      maxSearchNodes: 30000,
+      footYAt: (x, z) => {
+        const ground = heightAt(x, z);
+        return Number.isFinite(ground) ? ground + SETTLER_FOOT_OFFSET : NaN;
+      },
+      canWalkAt: (x, z) => isInsideTerritory(settler, x, z) && Boolean(sample(x, z, level))
+    });
+    if (!route) return false;
+    settler.target = { x: destination.x, z: destination.z, householdId: settler.home.householdId, ...targetDetails };
+    settler.route = route.slice(1);
+    if (!settler.route.length) settler.route = [{ x: destination.x, z: destination.z }];
+    settler.routeIndex = 0;
+    const routeLength = route.slice(1).reduce((length, point, index, points) => {
+      const previous = index === 0 ? route[0] : points[index - 1];
+      return length + Math.hypot(point.x - previous.x, point.z - previous.z);
+    }, 0);
+    settler.planTime = Math.max(8, routeLength / Math.max(0.2, settler.travelSpeed) + 5);
+    settler.pause = 0;
+    settler.activity = null;
+    settler.activitySiteId = null;
+    return true;
+  }
+
+  function requestHomeVisit(settlerId, level = seaLevel) {
+    const settler = typeof settlerId === 'object'
+      ? settlerId
+      : settlers.find((entry) => entry.id === settlerId);
+    return planHomePath(settler, settler?.home?.interior, level, { homeVisit: true });
+  }
+
+  function requestHomeExit(settlerId, level = seaLevel) {
+    const settler = typeof settlerId === 'object'
+      ? settlerId
+      : settlers.find((entry) => entry.id === settlerId);
+    return planHomePath(settler, settler?.home?.approach, level, { homeExit: true });
   }
 
   function chooseTarget(settler, level) {
@@ -232,36 +302,84 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
         if (settler.pause === 0) {
           settler.activity = null;
           settler.activitySiteId = null;
-          settler.target = chooseTarget(settler, level);
-          settler.planTime = settler.target?.activity
-            ? Math.max(8, Math.hypot(settler.target.x - settler.x, settler.target.z - settler.z) / settler.travelSpeed + 3)
-            : seededRange(random, 5, 11);
+          let selectedHomeRoute = false;
+          if (settler.needsHomeExit && settler.home) {
+            selectedHomeRoute = requestHomeExit(settler, level);
+            settler.needsHomeExit = false;
+          }
+          if (!selectedHomeRoute && settler.home && random.next() < 0.17) {
+            selectedHomeRoute = requestHomeVisit(settler, level);
+          }
+          if (!selectedHomeRoute) {
+            settler.route = null;
+            settler.routeIndex = 0;
+            settler.target = chooseTarget(settler, level);
+            settler.planTime = settler.target?.activity
+              ? Math.max(8, Math.hypot(settler.target.x - settler.x, settler.target.z - settler.z) / settler.travelSpeed + 3)
+              : seededRange(random, 5, 11);
+          }
           if (!settler.target) settler.pause = 0.7 + random.next() * 1.3;
         }
       }
 
       if (!settler.target) continue;
-      const dx = settler.target.x - settler.x;
-      const dz = settler.target.z - settler.z;
-      const distance = Math.hypot(dx, dz);
-      if (distance < 0.38 || settler.planTime === 0) {
-        const reachedWorksite = distance < 0.38 && Boolean(settler.target.activity);
-        const reachedPatrolPoint = distance < 0.38 && Boolean(settler.target.patrol);
-        settler.activity = reachedWorksite ? settler.target.activity : reachedPatrolPoint ? 'patrol' : null;
-        settler.activitySiteId = reachedWorksite ? settler.target.worksiteId : null;
+      if (settler.planTime === 0) {
         settler.target = null;
-        settler.pause = reachedWorksite ? 5 + random.next() * 8 : reachedPatrolPoint ? 1.2 + random.next() * 2.6 : 0.8 + random.next() * 2.2;
+        settler.route = null;
+        settler.routeIndex = 0;
+        settler.activity = null;
+        settler.activitySiteId = null;
+        settler.pause = 0.45 + random.next() * 0.75;
         continue;
       }
+      while (settler.route && settler.routeIndex < settler.route.length) {
+        const waypoint = settler.route[settler.routeIndex];
+        if (Math.hypot(waypoint.x - settler.x, waypoint.z - settler.z) >= 0.22) break;
+        settler.routeIndex += 1;
+      }
+      const waypoint = settler.route?.[settler.routeIndex] || null;
+      const destination = waypoint || settler.target;
+      const dx = destination.x - settler.x;
+      const dz = destination.z - settler.z;
+      const distance = Math.hypot(dx, dz);
+      if (!waypoint && distance < 0.38) {
+        const target = settler.target;
+        const reachedWorksite = Boolean(target.activity);
+        const reachedPatrolPoint = Boolean(target.patrol);
+        const reachedHome = Boolean(target.homeVisit);
+        const reachedHomeExit = Boolean(target.homeExit);
+        settler.activity = reachedHome ? 'at home' : reachedWorksite ? target.activity : reachedPatrolPoint ? 'patrol' : null;
+        settler.activitySiteId = reachedHome ? target.householdId : reachedWorksite ? target.worksiteId : null;
+        if (reachedHome) {
+          settler.visitedHomeId = target.householdId;
+          settler.needsHomeExit = true;
+        }
+        settler.target = null;
+        settler.route = null;
+        settler.routeIndex = 0;
+        settler.pause = reachedHome ? 2.2 + random.next() * 1.8
+          : reachedWorksite ? 5 + random.next() * 8
+            : reachedPatrolPoint ? 1.2 + random.next() * 2.6
+              : reachedHomeExit ? 0.35 : 0.8 + random.next() * 2.2;
+        continue;
+      }
+      if (distance < 1e-6) continue;
 
       const travel = Math.min(distance, settler.travelSpeed * step);
-      const nextX = settler.x + dx / distance * travel;
-      const nextZ = settler.z + dz / distance * travel;
+      const movement = moveCircleWithObstacles({ x: settler.x, z: settler.z }, dx / distance * travel, dz / distance * travel, obstacles, {
+        radius: 0.28, footY: settler.y
+      });
+      const nextX = movement.x;
+      const nextZ = movement.z;
+      const actualTravel = Math.hypot(movement.dx, movement.dz);
       const ground = sample(nextX, nextZ, level);
       const nextY = ground ? ground.y + SETTLER_FOOT_OFFSET : NaN;
       const allowedStep = Math.max(0.09, travel * (SETTLER_MAX_SLOPE + 0.2) + 0.04);
-      if (!ground || !isInsideTerritory(settler, nextX, nextZ) || Math.abs(nextY - settler.y) > allowedStep) {
+      if (!ground || !isInsideTerritory(settler, nextX, nextZ) || Math.abs(nextY - settler.y) > allowedStep
+        || (travel > 0.01 && actualTravel < travel * 0.12)) {
         settler.target = null;
+        settler.route = null;
+        settler.routeIndex = 0;
         settler.activity = null;
         settler.activitySiteId = null;
         settler.pause = 0.45 + random.next() * 0.75;
@@ -271,8 +389,8 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       settler.x = nextX;
       settler.y = nextY;
       settler.z = nextZ;
-      settler.heading = Math.atan2(dx, -dz);
-      settler.moving = travel > 0.002;
+      settler.heading = Math.atan2(movement.dx, -movement.dz);
+      settler.moving = actualTravel > 0.002;
     }
     return settlers;
   }
@@ -287,5 +405,5 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
     return selected ? { settler: selected, distance } : null;
   }
 
-  return { settlers, update, nearest };
+  return { settlers, update, nearest, requestHomeVisit, requestHomeExit };
 }
