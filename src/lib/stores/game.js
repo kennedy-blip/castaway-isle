@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import { DEFAULT_MYSTERY_JOURNAL } from '../engines/mystery.js';
 import { createRetentionState } from '../engines/retention.js';
+import { DEFAULT_COMPANION } from '../engines/companionAI.js';
 
 export const gameController = writable(null);
 export const performanceState = writable({ fps: 0, frameTime: 0, frameTimePeak: 0, drawCalls: 0, triangles: 0, instancedMeshes: 0, batchedInstances: 0, availableResources: 0, visibleSettlers: 0, gpuGeometries: 0, gpuTextures: 0, gpuPrograms: 0, heap: null, quality: 'balanced' });
@@ -37,7 +38,7 @@ const initialState = {
   ecology: { fish: 180, crab: 86, boar: 28, bird: 72, shark: 8, plants: 0.75, day: 1 },
   discovered: [],
   metSettlers: [],
-  companion: null,
+  companion: { ...DEFAULT_COMPANION },
   journal: { notes: '', entries: [], screenshots: [], ...DEFAULT_MYSTERY_JOURNAL },
   retention: createRetentionState(),
   goals: { fire: false, water: false, shelter: false, firstNight: false, landmarks: 0, signal: false, voyage: false },

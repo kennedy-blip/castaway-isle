@@ -40,55 +40,55 @@ export const CLAN_WORKSITES = Object.freeze([
 
 export const ISLAND_SETTLERS = Object.freeze([
   Object.freeze({
-    id: 'bahati-tideglass', name: 'Mzee Bahati', clanId: 'tideglass', title: 'Elder wayfinder', elder: true, worksiteId: 'tideglass-wayfinder',
+    id: 'bahati-tideglass', name: 'Mzee Bahati', clanId: 'tideglass', householdId: 'tideglass-household-1', familyRole: 'elder', title: 'Elder wayfinder', elder: true, worksiteId: 'tideglass-wayfinder',
     offset: Object.freeze([-6, -2]), speed: 0.56, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#b7d1c5', legTint: '#83938a', capeTint: '#d0bd94', hatTint: '#cbb780',
     greeting: 'When the reef turns silver, follow the quiet water, not the gulls.'
   }),
   Object.freeze({
-    id: 'kito-tideglass', name: 'Kito', clanId: 'tideglass', title: 'Reef scout', elder: false, worksiteId: 'tideglass-net',
+    id: 'kito-tideglass', name: 'Kito', clanId: 'tideglass', householdId: 'tideglass-household-2', familyRole: 'scout', title: 'Reef patrol guard', elder: false, patrol: true, worksiteId: 'tideglass-net',
     offset: Object.freeze([4, 0]), speed: 0.86, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#8dc8b5', legTint: '#668579', capeTint: '#64b8aa', hatTint: '#b99062',
     greeting: 'The reef pools are generous at low tide. I can show you the safe stones.'
   }),
   Object.freeze({
-    id: 'zuri-tideglass', name: 'Zuri', clanId: 'tideglass', title: 'Shell carver', elder: false, worksiteId: 'tideglass-shells',
+    id: 'zuri-tideglass', name: 'Zuri', clanId: 'tideglass', householdId: 'tideglass-household-3', familyRole: 'artisan', title: 'Shell carver', elder: false, worksiteId: 'tideglass-shells',
     offset: Object.freeze([0, 6]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#ddbd9b', legTint: '#716c60', capeTint: '#7abdb4', hatTint: '#d2a76d',
     greeting: 'Every shell keeps a different tide-song. Listen before you trade it away.'
   }),
   Object.freeze({
-    id: 'nuru-rainwood', name: 'Mzee Nuru', clanId: 'rainwood', title: 'Elder rainkeeper', elder: true, worksiteId: 'rainwood-spring',
+    id: 'nuru-rainwood', name: 'Mzee Nuru', clanId: 'rainwood', householdId: 'rainwood-household-1', familyRole: 'elder', title: 'Elder rainkeeper', elder: true, worksiteId: 'rainwood-spring',
     offset: Object.freeze([-4, 2]), speed: 0.52, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#b4c6a0', legTint: '#75866b', capeTint: '#c5c39a', hatTint: '#c2b88e',
     greeting: 'Water remembers every footstep. Take only what the spring can replace.'
   }),
   Object.freeze({
-    id: 'pendo-rainwood', name: 'Pendo', clanId: 'rainwood', title: 'Rain catcher', elder: false, worksiteId: 'rainwood-garden',
+    id: 'pendo-rainwood', name: 'Pendo', clanId: 'rainwood', householdId: 'rainwood-household-2', familyRole: 'garden-keeper', title: 'Grove patrol guard', elder: false, patrol: true, worksiteId: 'rainwood-garden',
     offset: Object.freeze([3, -4]), speed: 0.82, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#a4c78c', legTint: '#5c7257', capeTint: '#83a968', hatTint: '#d2ad73',
     greeting: 'The leaves turn their pale side before the afternoon rain reaches us.'
   }),
   Object.freeze({
-    id: 'safi-rainwood', name: 'Safi', clanId: 'rainwood', title: 'Herb keeper', elder: false, worksiteId: 'rainwood-herbs',
+    id: 'safi-rainwood', name: 'Safi', clanId: 'rainwood', householdId: 'rainwood-household-3', familyRole: 'herb-keeper', title: 'Herb keeper', elder: false, worksiteId: 'rainwood-herbs',
     offset: Object.freeze([4, 5]), speed: 0.72, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#d1bd91', legTint: '#718064', capeTint: '#8eaa70', hatTint: '#c3a66f',
     greeting: 'The bitter-leaf tea is for fever. The sweet one is only for company.'
   }),
   Object.freeze({
-    id: 'kito-ashwake', name: 'Mzee Kito', clanId: 'ashwake', title: 'Elder beacon-keeper', elder: true, worksiteId: 'ashwake-watch',
+    id: 'kito-ashwake', name: 'Mzee Kito', clanId: 'ashwake', householdId: 'ashwake-household-1', familyRole: 'elder', title: 'Beacon patrol guard', elder: true, patrol: true, worksiteId: 'ashwake-watch',
     offset: Object.freeze([-4, 2]), speed: 0.5, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#c9b39e', legTint: '#747078', capeTint: '#c9a37d', hatTint: '#c6b8a1',
     greeting: 'Stone cools slowly, child. So do old grudges; let both rest before night.'
   }),
   Object.freeze({
-    id: 'tavi-ashwake', name: 'Tavi', clanId: 'ashwake', title: 'Flint maker', elder: false, worksiteId: 'ashwake-flint',
+    id: 'tavi-ashwake', name: 'Tavi', clanId: 'ashwake', householdId: 'ashwake-household-2', familyRole: 'flint-maker', title: 'Flint maker', elder: false, worksiteId: 'ashwake-flint',
     offset: Object.freeze([4, -3]), speed: 0.88, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#d39a76', legTint: '#6f625b', capeTint: '#bc7657', hatTint: '#c3a982',
     greeting: 'I can strike a spark from the black rock, but the tinder must be truly dry.'
   }),
   Object.freeze({
-    id: 'juma-ashwake', name: 'Juma', clanId: 'ashwake', title: 'Beacon tender', elder: false, worksiteId: 'ashwake-coop',
+    id: 'juma-ashwake', name: 'Juma', clanId: 'ashwake', householdId: 'ashwake-household-3', familyRole: 'beacon-keeper', title: 'Beacon tender', elder: false, worksiteId: 'ashwake-coop',
     offset: Object.freeze([2, 6]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#c2b29d', legTint: '#646875', capeTint: '#c28a68', hatTint: '#a9a08c',
     greeting: 'The old beacon still points west. It only needs a patient hand.'
@@ -164,6 +164,7 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       worksite: worksiteGround ? { ...profileWorksite, x: worksiteGround.x, y: worksiteGround.y, z: worksiteGround.z } : null,
       travelSpeed: profile.speed,
       pause: seededRange(random, 0.1, 2.2),
+      patrolIndex: Math.floor(random.next() * 8),
       planTime: 0
     };
   });
@@ -183,6 +184,21 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
   }
 
   function chooseTarget(settler, level) {
+    if (settler.patrol && random.next() < 0.72) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const waypoint = settler.patrolIndex % 8;
+        settler.patrolIndex = (settler.patrolIndex + 1) % 8;
+        const angle = waypoint / 8 * Math.PI * 2 + Math.PI / 8;
+        const radius = 9 + (waypoint % 3) * 2.2;
+        const target = {
+          x: settler.homeX + Math.cos(angle) * radius,
+          z: settler.homeZ + Math.sin(angle) * radius,
+          patrol: true
+        };
+        if (Math.hypot(target.x - settler.x, target.z - settler.z) < 3) continue;
+        if (sample(target.x, target.z, level) && pathIsWalkable(settler, target, level)) return target;
+      }
+    }
     if (settler.worksite && random.next() < 0.58) {
       const worksite = settler.worksite;
       const distance = Math.hypot(worksite.x - settler.x, worksite.z - settler.z);
@@ -230,10 +246,11 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       const distance = Math.hypot(dx, dz);
       if (distance < 0.38 || settler.planTime === 0) {
         const reachedWorksite = distance < 0.38 && Boolean(settler.target.activity);
-        settler.activity = reachedWorksite ? settler.target.activity : null;
+        const reachedPatrolPoint = distance < 0.38 && Boolean(settler.target.patrol);
+        settler.activity = reachedWorksite ? settler.target.activity : reachedPatrolPoint ? 'patrol' : null;
         settler.activitySiteId = reachedWorksite ? settler.target.worksiteId : null;
         settler.target = null;
-        settler.pause = reachedWorksite ? 5 + random.next() * 8 : 0.8 + random.next() * 2.2;
+        settler.pause = reachedWorksite ? 5 + random.next() * 8 : reachedPatrolPoint ? 1.2 + random.next() * 2.6 : 0.8 + random.next() * 2.2;
         continue;
       }
 

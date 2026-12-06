@@ -14,6 +14,7 @@ import {
   normalizeAudioMix,
   resolveMusicState
 } from './audioEngine.js';
+import { WATERFALL_AUDIO_POSITION } from './waterfallVisuals.js';
 
 class FakeParam {
   value = 0;
@@ -313,6 +314,7 @@ test('ambience starts with persistent ocean, wind and positioned waterfall beds;
     audio.startAmbient();
     const context = FakeAudioContext.instances.at(-1);
     assert.deepEqual(audio.getDiagnostics().ambienceBeds, ['ocean', 'wind', 'waterfall']);
+    assert.ok(WATERFALL_AUDIO_POSITION.y > 35, 'the waterfall bed is positioned at the high Rainwood cascade, not sea level');
     assert.ok(Math.abs(context.listener.forwardX.value - 1) < 1e-12, 'listener orientation follows player heading');
     assert.ok(Math.abs(context.listener.forwardZ.value) < 1e-12);
     assert.equal(distance3D({ x: 0, y: 0, z: 0 }, { x: 3, y: 4, z: 12 }), 13);

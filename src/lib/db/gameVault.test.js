@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { get } from 'svelte/store';
 import { saveCurrentState, restoreGame } from './gameVault.js';
-import { getRecord } from './idb.js';
-import { gameState } from '../stores/game.js';
+import { getRecord, putRecord } from './idb.js';
+import { gameState, initialGameState } from '../stores/game.js';
 import { settings } from '../stores/settings.js';
 
-test('audio and accessibility settings are saved to and restored from the existing profile vault', async () => {
+test('audio, accessibility settings, and the selected companion persist through the profile vault', async () => {
   const initialSettings = get(settings);
   const initialGame = get(gameState);
   const accessibilitySettings = {
@@ -29,7 +29,7 @@ test('audio and accessibility settings are saved to and restored from the existi
     fieldOfView: 78
   };
   try {
-    gameState.patch({ companion: { species: 'dog', mode: 'stay' } });
+    gameState.patch({ companion: { species: 'cat', mode: 'stay' } });
     settings.set({
       ...initialSettings,
       volume: 0.67,
@@ -40,7 +40,7 @@ test('audio and accessibility settings are saved to and restored from the existi
     });
     await saveCurrentState();
     const savedWorld = await getRecord('island_worlds', 'primary');
-    assert.deepEqual(savedWorld.game.companion, { species: 'dog', mode: 'stay' });
+    assert.deepEqual(savedWorld.game.companion, { species: 'cat', mode: 'stay' });
     const profile = await getRecord('castaway_profile', 'main');
     assert.deepEqual(
       [profile.settings.volume, profile.settings.musicVolume, profile.settings.sfxVolume, profile.settings.ambienceVolume],
@@ -53,7 +53,7 @@ test('audio and accessibility settings are saved to and restored from the existi
     settings.set(initialSettings);
     gameState.patch({ companion: null });
     await restoreGame();
-    assert.deepEqual(get(gameState).companion, { species: 'dog', mode: 'stay' });
+    assert.deepEqual(get(gameState).companion, { species: 'cat', mode: 'stay' });
     const restored = get(settings);
     assert.deepEqual(
       [restored.volume, restored.musicVolume, restored.sfxVolume, restored.ambienceVolume],
@@ -62,6 +62,26 @@ test('audio and accessibility settings are saved to and restored from the existi
     for (const [key, value] of Object.entries(accessibilitySettings)) {
       assert.deepEqual(restored[key], value, `restored ${key}`);
     }
+  } finally {
+    settings.set(initialSettings);
+    gameState.set(initialGame);
+  }
+});
+
+test('legacy saves without a companion migrate to the default dog and null choices cannot remove the default on save', async () => {
+  const initialSettings = get(settings);
+  const initialGame = get(gameState);
+  try {
+    const legacy = structuredClone(initialGameState);
+    delete legacy.companion;
+    await putRecord('island_worlds', { slot: 'primary', game: legacy, updatedAt: Date.now() });
+    await restoreGame();
+    assert.deepEqual(get(gameState).companion, { species: 'dog', mode: 'follow' });
+
+    gameState.patch({ companion: null });
+    await saveCurrentState();
+    const migrated = await getRecord('island_worlds', 'primary');
+    assert.deepEqual(migrated.game.companion, { species: 'dog', mode: 'follow' });
   } finally {
     settings.set(initialSettings);
     gameState.set(initialGame);
