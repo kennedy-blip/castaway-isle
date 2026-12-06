@@ -9,71 +9,86 @@ export const ISLAND_CLANS = Object.freeze([
   Object.freeze({
     id: 'tideglass', name: 'Tideglass Kin', badge: 'T', color: '#67c8bd', accent: '#f0ca8d',
     homeName: 'Shellstrand', home: Object.freeze({ x: 0, z: 205 }), roamRadius: 40,
+    activities: Object.freeze(['reef fishing', 'shell gathering', 'net mending']),
     lore: 'Tide readers who keep safe reef crossings and remember the old channels.'
   }),
   Object.freeze({
     id: 'rainwood', name: 'Rainwood Circle', badge: 'R', color: '#9fbd78', accent: '#e6c88b',
     homeName: 'Veilwater Falls', home: Object.freeze({ x: -73, z: -103 }), roamRadius: 48,
+    activities: Object.freeze(['terraced farming', 'freshwater tending', 'herb gathering']),
     lore: 'Rain catchers and herb keepers who share freshwater paths through the western grove.'
   }),
   Object.freeze({
     id: 'ashwake', name: 'Ashwake Wardens', badge: 'A', color: '#dc9368', accent: '#e6c58d',
     homeName: 'Beacon Reach', home: Object.freeze({ x: -188, z: -116 }), roamRadius: 38,
+    activities: Object.freeze(['hunting patrols', 'poultry keeping', 'flint gathering']),
     lore: 'Keepers of the broken beacon, carrying ember stories between the cliffs and shore.'
   })
 ]);
 
+export const CLAN_WORKSITES = Object.freeze([
+  Object.freeze({ id: 'tideglass-wayfinder', clanId: 'tideglass', activity: 'wayfinding', title: 'Reef chart', visual: 'wayfinder', x: 0, z: 204 }),
+  Object.freeze({ id: 'tideglass-net', clanId: 'tideglass', activity: 'fishing', title: 'Tide net', visual: 'fishery', x: -8, z: 221 }),
+  Object.freeze({ id: 'tideglass-shells', clanId: 'tideglass', activity: 'gathering', title: 'Shell craft', visual: 'shellcraft', x: 8, z: 218 }),
+  Object.freeze({ id: 'rainwood-spring', clanId: 'rainwood', activity: 'water tending', title: 'Spring catchment', visual: 'spring', x: -89, z: -125 }),
+  Object.freeze({ id: 'rainwood-garden', clanId: 'rainwood', activity: 'farming', title: 'Terraced garden', visual: 'garden', x: -90, z: -118 }),
+  Object.freeze({ id: 'rainwood-herbs', clanId: 'rainwood', activity: 'gathering', title: 'Herb beds', visual: 'herbs', x: -81, z: -124 }),
+  Object.freeze({ id: 'ashwake-watch', clanId: 'ashwake', activity: 'hunting', title: 'Hunt watch', visual: 'hunt', x: -190, z: -108 }),
+  Object.freeze({ id: 'ashwake-flint', clanId: 'ashwake', activity: 'gathering', title: 'Flint bench', visual: 'flint', x: -196, z: -101 }),
+  Object.freeze({ id: 'ashwake-coop', clanId: 'ashwake', activity: 'poultry keeping', title: 'Chicken coop', visual: 'coop', x: -184, z: -110 })
+]);
+
 export const ISLAND_SETTLERS = Object.freeze([
   Object.freeze({
-    id: 'bahati-tideglass', name: 'Mzee Bahati', clanId: 'tideglass', title: 'Elder wayfinder', elder: true,
+    id: 'bahati-tideglass', name: 'Mzee Bahati', clanId: 'tideglass', title: 'Elder wayfinder', elder: true, worksiteId: 'tideglass-wayfinder',
     offset: Object.freeze([-6, -2]), speed: 0.56, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#b7d1c5', legTint: '#83938a', capeTint: '#d0bd94', hatTint: '#cbb780',
     greeting: 'When the reef turns silver, follow the quiet water, not the gulls.'
   }),
   Object.freeze({
-    id: 'kito-tideglass', name: 'Kito', clanId: 'tideglass', title: 'Reef scout', elder: false,
+    id: 'kito-tideglass', name: 'Kito', clanId: 'tideglass', title: 'Reef scout', elder: false, worksiteId: 'tideglass-net',
     offset: Object.freeze([4, 0]), speed: 0.86, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#8dc8b5', legTint: '#668579', capeTint: '#64b8aa', hatTint: '#b99062',
     greeting: 'The reef pools are generous at low tide. I can show you the safe stones.'
   }),
   Object.freeze({
-    id: 'zuri-tideglass', name: 'Zuri', clanId: 'tideglass', title: 'Shell carver', elder: false,
+    id: 'zuri-tideglass', name: 'Zuri', clanId: 'tideglass', title: 'Shell carver', elder: false, worksiteId: 'tideglass-shells',
     offset: Object.freeze([0, 6]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#ddbd9b', legTint: '#716c60', capeTint: '#7abdb4', hatTint: '#d2a76d',
     greeting: 'Every shell keeps a different tide-song. Listen before you trade it away.'
   }),
   Object.freeze({
-    id: 'nuru-rainwood', name: 'Mzee Nuru', clanId: 'rainwood', title: 'Elder rainkeeper', elder: true,
+    id: 'nuru-rainwood', name: 'Mzee Nuru', clanId: 'rainwood', title: 'Elder rainkeeper', elder: true, worksiteId: 'rainwood-spring',
     offset: Object.freeze([-4, 2]), speed: 0.52, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#b4c6a0', legTint: '#75866b', capeTint: '#c5c39a', hatTint: '#c2b88e',
     greeting: 'Water remembers every footstep. Take only what the spring can replace.'
   }),
   Object.freeze({
-    id: 'pendo-rainwood', name: 'Pendo', clanId: 'rainwood', title: 'Rain catcher', elder: false,
+    id: 'pendo-rainwood', name: 'Pendo', clanId: 'rainwood', title: 'Rain catcher', elder: false, worksiteId: 'rainwood-garden',
     offset: Object.freeze([3, -4]), speed: 0.82, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#a4c78c', legTint: '#5c7257', capeTint: '#83a968', hatTint: '#d2ad73',
     greeting: 'The leaves turn their pale side before the afternoon rain reaches us.'
   }),
   Object.freeze({
-    id: 'safi-rainwood', name: 'Safi', clanId: 'rainwood', title: 'Herb keeper', elder: false,
+    id: 'safi-rainwood', name: 'Safi', clanId: 'rainwood', title: 'Herb keeper', elder: false, worksiteId: 'rainwood-herbs',
     offset: Object.freeze([4, 5]), speed: 0.72, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#d1bd91', legTint: '#718064', capeTint: '#8eaa70', hatTint: '#c3a66f',
     greeting: 'The bitter-leaf tea is for fever. The sweet one is only for company.'
   }),
   Object.freeze({
-    id: 'kito-ashwake', name: 'Mzee Kito', clanId: 'ashwake', title: 'Elder beacon-keeper', elder: true,
+    id: 'kito-ashwake', name: 'Mzee Kito', clanId: 'ashwake', title: 'Elder beacon-keeper', elder: true, worksiteId: 'ashwake-watch',
     offset: Object.freeze([-4, 2]), speed: 0.5, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#c9b39e', legTint: '#747078', capeTint: '#c9a37d', hatTint: '#c6b8a1',
     greeting: 'Stone cools slowly, child. So do old grudges; let both rest before night.'
   }),
   Object.freeze({
-    id: 'tavi-ashwake', name: 'Tavi', clanId: 'ashwake', title: 'Flint maker', elder: false,
+    id: 'tavi-ashwake', name: 'Tavi', clanId: 'ashwake', title: 'Flint maker', elder: false, worksiteId: 'ashwake-flint',
     offset: Object.freeze([4, -3]), speed: 0.88, wearsHat: false, wearsCape: true, carriesStaff: false,
     bodyTint: '#d39a76', legTint: '#6f625b', capeTint: '#bc7657', hatTint: '#c3a982',
     greeting: 'I can strike a spark from the black rock, but the tinder must be truly dry.'
   }),
   Object.freeze({
-    id: 'juma-ashwake', name: 'Juma', clanId: 'ashwake', title: 'Beacon tender', elder: false,
+    id: 'juma-ashwake', name: 'Juma', clanId: 'ashwake', title: 'Beacon tender', elder: false, worksiteId: 'ashwake-coop',
     offset: Object.freeze([2, 6]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#c2b29d', legTint: '#646875', capeTint: '#c28a68', hatTint: '#a9a08c',
     greeting: 'The old beacon still points west. It only needs a patient hand.'
@@ -81,7 +96,9 @@ export const ISLAND_SETTLERS = Object.freeze([
 ]);
 
 const clanById = new Map(ISLAND_CLANS.map((clan) => [clan.id, clan]));
+const worksiteById = new Map(CLAN_WORKSITES.map((worksite) => [worksite.id, worksite]));
 export const getClan = (clanId) => clanById.get(clanId) || null;
+export const getWorksite = (worksiteId) => worksiteById.get(worksiteId) || null;
 
 export function sampleSettlerGround(x, z, heightAt = islandHeightAt, seaLevel = 0, options = {}) {
   const clearance = options.clearance ?? SETTLER_GROUND_CLEARANCE;
@@ -129,6 +146,8 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
     const [offsetX, offsetZ] = profile.offset;
     const start = findStart(clan.home.x + offsetX, clan.home.z + offsetZ, clan);
     if (!start) throw new Error(`No safe ground in ${clan.name} territory for ${profile.name}.`);
+    const profileWorksite = getWorksite(profile.worksiteId);
+    const worksiteGround = profileWorksite ? findStart(profileWorksite.x, profileWorksite.z, clan) : null;
     return {
       ...profile,
       clan,
@@ -140,6 +159,9 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       heading: random.next() * Math.PI * 2,
       target: null,
       moving: false,
+      activity: null,
+      activitySiteId: null,
+      worksite: worksiteGround ? { ...profileWorksite, x: worksiteGround.x, y: worksiteGround.y, z: worksiteGround.z } : null,
       travelSpeed: profile.speed,
       pause: seededRange(random, 0.1, 2.2),
       planTime: 0
@@ -161,6 +183,12 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
   }
 
   function chooseTarget(settler, level) {
+    if (settler.worksite && random.next() < 0.58) {
+      const worksite = settler.worksite;
+      const distance = Math.hypot(worksite.x - settler.x, worksite.z - settler.z);
+      const target = { x: worksite.x, z: worksite.z, activity: worksite.activity, worksiteId: worksite.id };
+      if (distance > 3.5 && sample(worksite.x, worksite.z, level) && pathIsWalkable(settler, target, level)) return target;
+    }
     for (let attempt = 0; attempt < 18; attempt += 1) {
       const angle = random.next() * Math.PI * 2;
       const radius = 5 + Math.sqrt(random.next()) * Math.max(6, settler.clan.roamRadius - 5);
@@ -186,8 +214,12 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       } else {
         settler.pause = Math.max(0, settler.pause - step);
         if (settler.pause === 0) {
+          settler.activity = null;
+          settler.activitySiteId = null;
           settler.target = chooseTarget(settler, level);
-          settler.planTime = seededRange(random, 5, 11);
+          settler.planTime = settler.target?.activity
+            ? Math.max(8, Math.hypot(settler.target.x - settler.x, settler.target.z - settler.z) / settler.travelSpeed + 3)
+            : seededRange(random, 5, 11);
           if (!settler.target) settler.pause = 0.7 + random.next() * 1.3;
         }
       }
@@ -197,8 +229,11 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       const dz = settler.target.z - settler.z;
       const distance = Math.hypot(dx, dz);
       if (distance < 0.38 || settler.planTime === 0) {
+        const reachedWorksite = distance < 0.38 && Boolean(settler.target.activity);
+        settler.activity = reachedWorksite ? settler.target.activity : null;
+        settler.activitySiteId = reachedWorksite ? settler.target.worksiteId : null;
         settler.target = null;
-        settler.pause = 0.8 + random.next() * 2.2;
+        settler.pause = reachedWorksite ? 5 + random.next() * 8 : 0.8 + random.next() * 2.2;
         continue;
       }
 
@@ -210,6 +245,8 @@ export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightA
       const allowedStep = Math.max(0.09, travel * (SETTLER_MAX_SLOPE + 0.2) + 0.04);
       if (!ground || !isInsideTerritory(settler, nextX, nextZ) || Math.abs(nextY - settler.y) > allowedStep) {
         settler.target = null;
+        settler.activity = null;
+        settler.activitySiteId = null;
         settler.pause = 0.45 + random.next() * 0.75;
         continue;
       }

@@ -37,6 +37,7 @@ const initialState = {
   ecology: { fish: 180, crab: 86, boar: 28, bird: 72, shark: 8, plants: 0.75, day: 1 },
   discovered: [],
   metSettlers: [],
+  companion: null,
   journal: { notes: '', entries: [], screenshots: [], ...DEFAULT_MYSTERY_JOURNAL },
   retention: createRetentionState(),
   goals: { fire: false, water: false, shelter: false, firstNight: false, landmarks: 0, signal: false, voyage: false },
