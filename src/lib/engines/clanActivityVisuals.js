@@ -41,9 +41,23 @@ function placeFenceRail(mesh, instance, a, b, heightOffset, color) {
 export function setClanGateOpen(gate, open) {
   if (!gate) return false;
   gate.opened = Boolean(open);
+  gate.manuallyClosed = !gate.opened;
   gate.group.rotation.y = gate.closedYaw + (gate.opened ? -Math.PI / 2 : 0);
   gate.obstacle.enabled = !gate.opened;
   return gate.opened;
+}
+
+/** Open a nearby gate before the movement solver can wedge the player against it. */
+export function openClanGatesNear(gates, x, z, range = 3.4) {
+  let opened = 0;
+  for (const gate of gates || []) {
+    const distance = Math.hypot(gate.x - x, gate.z - z);
+    if (gate.manuallyClosed && distance > range * 1.75) gate.manuallyClosed = false;
+    if (gate.opened || gate.manuallyClosed || distance > range) continue;
+    setClanGateOpen(gate, true);
+    opened += 1;
+  }
+  return opened;
 }
 
 function createTerritoryFences(scene, heightAt) {

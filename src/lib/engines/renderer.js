@@ -30,13 +30,14 @@ import { createFeedbackSystem } from './feedbackSystem.js';
 import { firstPersonCameraPose, terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
 import { createSettlerSimulation } from './settlers.js';
 import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
-import { createClanCamps, updateClanCamps } from './clanCamps.js';
+import { CLAN_HOUSING_CLEARINGS, createClanCamps, updateClanCamps } from './clanCamps.js';
 import { carveWaterfallChannel, createWaterfallVisuals, updateWaterfallVisuals } from './waterfallVisuals.js';
-import { createClanActivityVisuals, setClanGateOpen } from './clanActivityVisuals.js';
+import { createClanActivityVisuals, openClanGatesNear, setClanGateOpen } from './clanActivityVisuals.js';
 import { createHumanAnimator } from './humanAnimation.js';
 import { createWildlifeVisuals } from './wildlifeVisuals.js';
 import { carveFreshwaterBasins, isInsideFreshwaterPond } from './islandEcology.js';
 import { companionOrDefault, createCompanionChoice, createCompanionRuntime, normalizeCompanion, setCompanionMode, stepCompanion } from './companionAI.js';
+import { createProceduralCompanion, updateProceduralCompanion } from './companionVisuals.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
 import { generateForestLayout } from './forestEcology.js';
 import { createForestVisuals, updateForestVisuals } from './forestVisuals.js';
@@ -245,7 +246,10 @@ function createPalmFrondGeometry() {
 
 function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed), day = 1, clearings = []) {
   const random = seededRandom(seed + 803);
-  const trees = generateForestLayout({ seed, heightAt, isWater: isInsideFreshwaterPond, count: 520, clearings });
+  const trees = generateForestLayout({
+    seed, heightAt, isWater: isInsideFreshwaterPond, count: 520,
+    clearings: [...clearings, ...CLAN_HOUSING_CLEARINGS]
+  });
   const palms = trees.filter((tree) => tree.species === 'palm');
   const seasonalForest = createForestVisuals(scene, trees.filter((tree) => tree.species !== 'palm'), { day });
   const trunks = new THREE.InstancedMesh(createPalmTrunkGeometry(), new THREE.MeshStandardMaterial({ color: '#795438', roughness: 0.95 }), palms.length);
@@ -331,9 +335,8 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   const dummy = new THREE.Object3D();
   const rocks = [];
   const rockClearings = [
-    { x: 0, z: 205, radius: 12 }, { x: -73, z: -103, radius: 16 },
-    { x: -188, z: -116, radius: 12 }, { x: 0, z: 235, radius: 10 },
-    { x: -61, z: -111, radius: 7 },
+    { x: 0, z: 235, radius: 10 }, { x: -61, z: -111, radius: 7 },
+    ...CLAN_HOUSING_CLEARINGS.map((zone) => ({ ...zone, radius: zone.radius + 1.5 })),
     ...clearings.map((zone) => ({ ...zone, radius: zone.radius + 1.5 }))
   ];
   let rockCount = 0;
@@ -758,82 +761,6 @@ function smoothAngle(current, target, amount) {
   return current + difference * amount;
 }
 
-function createCompanionAnimator(root, clips = []) {
-  const mixer = new THREE.AnimationMixer(root);
-  const clipByName = new Map(clips.map((clip) => [clip.name.toLowerCase(), clip]));
-  const actions = new Map();
-  let activeName = null;
-  let activeAction = null;
-  function transition(name, timeScale = 1, fade = 0.2) {
-    const requested = String(name || 'static').toLowerCase();
-    const clipName = clipByName.has(requested) ? requested : clipByName.has('static') ? 'static' : clips[0]?.name.toLowerCase();
-    if (!clipName) return;
-    const clip = clipByName.get(clipName) || clips[0];
-    if (!actions.has(clipName)) actions.set(clipName, mixer.clipAction(clip));
-    const action = actions.get(clipName);
-    if (action === activeAction) {
-      action.setEffectiveTimeScale(timeScale || 1);
-      return;
-    }
-    action.reset();
-    action.setLoop(THREE.LoopRepeat, Infinity);
-    action.setEffectiveTimeScale(timeScale || 1);
-    action.setEffectiveWeight(1);
-    action.play();
-    if (activeAction) action.crossFadeFrom(activeAction, fade, false);
-    activeAction = action;
-    activeName = clipName;
-  }
-  return {
-    mixer,
-    transition,
-    update: (dt) => mixer.update(dt),
-    get activeName() { return activeName; },
-    dispose() {
-      mixer.stopAllAction();
-      mixer.uncacheRoot(root);
-      actions.clear();
-      activeAction = null;
-      activeName = null;
-    }
-  };
-}
-
-function createProceduralCompanion(species) {
-  const cat = species === 'cat';
-  const group = new THREE.Group();
-  group.name = `${species} companion · procedural fallback`;
-  group.userData.proceduralCompanion = true;
-  const palette = cat
-    ? { body: '#7c8784', light: '#c6c2a8', dark: '#4a5556', nose: '#c98783', eye: '#d5bf73' }
-    : { body: '#a6784c', light: '#d7bc90', dark: '#5e4939', nose: '#453936', eye: '#d2bb72' };
-  const addPart = (name, geometry, color, position, scale, rotation = [0, 0, 0]) => {
-    const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.86 }));
-    mesh.name = name;
-    mesh.position.set(...position);
-    mesh.scale.set(...scale);
-    mesh.rotation.set(...rotation);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    return mesh;
-  };
-  addPart('companion body', new THREE.SphereGeometry(0.5, 10, 8), palette.body, [0, 0.45, 0], [0.36, 0.34, 0.58]);
-  addPart('companion chest', new THREE.SphereGeometry(0.34, 9, 7), palette.light, [0, 0.38, 0.34], [0.24, 0.25, 0.28]);
-  addPart('companion head', new THREE.SphereGeometry(0.34, 10, 8), palette.body, [0, 0.72, 0.47], [0.34, 0.29, 0.32]);
-  addPart('companion muzzle', new THREE.SphereGeometry(0.18, 8, 6), palette.light, [0, 0.62, 0.72], cat ? [0.15, 0.12, 0.17] : [0.2, 0.13, 0.2]);
-  addPart('companion nose', new THREE.SphereGeometry(0.06, 7, 5), palette.nose, [0, 0.66, 0.88], [0.8, 0.6, 0.75]);
-  for (const side of [-1, 1]) {
-    addPart('companion eye', new THREE.SphereGeometry(0.043, 7, 5), palette.dark, [side * 0.15, 0.78, 0.73], [1, 1, 0.65]);
-    addPart(cat ? 'pointed cat ear' : 'soft dog ear', cat ? new THREE.ConeGeometry(0.12, 0.32, 5) : new THREE.SphereGeometry(0.12, 7, 5), cat ? palette.dark : palette.body, [side * 0.22, 0.94, 0.45], cat ? [1, 1, 0.62] : [0.9, 1.5, 0.7], cat ? [0, 0, side * -0.13] : [0, 0, side * -0.34]);
-    addPart('companion leg', new THREE.CapsuleGeometry(0.075, 0.25, 3, 6), palette.body, [side * 0.22, 0.18, 0.31], [1, 1, 1]);
-    addPart('companion leg', new THREE.CapsuleGeometry(0.075, 0.25, 3, 6), palette.body, [side * 0.22, 0.18, -0.32], [1, 1, 1]);
-  }
-  addPart('companion tail', new THREE.CylinderGeometry(0.055, 0.09, cat ? 0.58 : 0.46, 7), palette.body, [0, 0.57, -0.58], [1, 1, 1], [cat ? -0.72 : -1.12, 0, 0]);
-  addPart('tail tip', new THREE.SphereGeometry(0.075, 7, 5), palette.light, [0, cat ? 0.8 : 0.76, cat ? -0.82 : -0.77], [1, 1, 1]);
-  return group;
-}
-
 export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () => {}, onFeedback = () => {} } = {}) {
   const savedState = get(gameState);
   const savedPlayer = savedState.player || {};
@@ -865,8 +792,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   carveWaterfallChannel(world.geometry, initialTerrainHeight);
   scene.add(world);
   const terrainHeight = (x, z) => terrainSurfaceHeightAt(world.geometry, x, z);
-  const settlerSimulation = createSettlerSimulation({ seed: SEED, heightAt: terrainHeight });
-  const clanCamps = createClanCamps(scene, terrainHeight);
+  let settlerSimulation;
+  const clanCamps = createClanCamps(scene, terrainHeight, { terrainGeometry: world.geometry });
   const clanActivity = createClanActivityVisuals(scene, terrainHeight);
   const sky = makeSky(scene);
   const signalGlint = new THREE.Mesh(
@@ -931,7 +858,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
   });
-  const resources = createResources(scene, SEED, terrainHeight, waterfallClearings);
+  const resources = createResources(scene, SEED, terrainHeight, [...waterfallClearings, ...CLAN_HOUSING_CLEARINGS]);
   const depleted = new Set(savedState.depletedResources || []);
   for (const node of resources) if (depleted.has(node.userData.resourceId)) setInstancedResourceVisible(node, false);
   const resourceObstacles = resources
@@ -942,6 +869,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     y: terrainHeight(rock.position.x, rock.position.z), radius: Math.max(rock.scale.x, rock.scale.z) * 0.78, height: rock.scale.y * 1.1
   }));
   const worldObstacles = [...foliage.obstacles, ...resourceObstacles, ...waterfallObstacles, ...clanActivity.obstacles, ...clanCamps.obstacles];
+  settlerSimulation = createSettlerSimulation({
+    seed: SEED, heightAt: terrainHeight, homes: clanCamps.homes, obstacles: worldObstacles
+  });
   const builtVisuals = new Map();
   let raftVisual = null;
   for (const piece of savedState.built || []) {
@@ -986,10 +916,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let raftRuntime = null;
   let companionRuntime = savedCompanion ? createCompanionRuntime(player, terrainHeight, currentTide) : null;
   let petVisual = null;
-  let petAnimator = null;
   let petSpecies = null;
-  let petLoadingSpecies = null;
-  let petLoadToken = 0;
   let companionChoiceKey;
   let unsubscribeCompanion = () => {};
   let selectedCompanionSpecies = savedCompanion?.species || null;
@@ -1109,10 +1036,6 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }
 
   function releaseCompanionVisual() {
-    petLoadToken += 1;
-    petLoadingSpecies = null;
-    petAnimator?.dispose();
-    petAnimator = null;
     if (petVisual) {
       scene.remove(petVisual);
       disposeSceneResources(petVisual);
@@ -1122,71 +1045,15 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }
 
   function attachProceduralCompanion(species) {
-    if (petVisual?.userData.proceduralCompanion && petSpecies === species) return petVisual;
+    if (petVisual && petSpecies === species) return petVisual;
     if (petVisual) {
       scene.remove(petVisual);
       disposeSceneResources(petVisual);
     }
-    petAnimator?.dispose();
-    petAnimator = null;
     petVisual = createProceduralCompanion(species);
     petSpecies = species;
     scene.add(petVisual);
     return petVisual;
-  }
-
-  function loadCompanionModel(species) {
-    if (!species || destroyed || (petSpecies === species && petVisual && !petVisual.userData.proceduralCompanion) || petLoadingSpecies === species) return;
-    const keepVisibleFallback = petVisual?.userData.proceduralCompanion && petSpecies === species;
-    if (!keepVisibleFallback) releaseCompanionVisual();
-    const token = petLoadToken;
-    petLoadingSpecies = species;
-    gltfAssets.loader.load(`/models/animals/animal-${species}.glb`, (gltf) => {
-      if (destroyed || token !== petLoadToken || selectedCompanionSpecies !== species) {
-        disposeSceneResources(gltf.scene);
-        return;
-      }
-      const model = gltf.scene;
-      model.updateMatrixWorld(true);
-      const bounds = new THREE.Box3().setFromObject(model);
-      const sourceHeight = bounds.getSize(new THREE.Vector3()).y;
-      if (!Number.isFinite(sourceHeight) || sourceHeight < 0.2) {
-        disposeSceneResources(model);
-        if (!petVisual?.userData.proceduralCompanion) attachProceduralCompanion(species);
-        petSpecies = species;
-        petLoadingSpecies = null;
-        return;
-      }
-      const targetHeight = species === 'cat' ? 0.78 : 0.91;
-      const scale = targetHeight / sourceHeight;
-      model.scale.setScalar(scale);
-      model.position.y -= bounds.min.y * scale;
-      model.traverse((object) => {
-        if (!object.isMesh) return;
-        object.castShadow = true;
-        object.receiveShadow = true;
-        if (object.isSkinnedMesh) object.frustumCulled = false;
-      });
-      const root = new THREE.Group();
-      root.name = `${species} companion`;
-      root.add(model);
-      if (petVisual) {
-        scene.remove(petVisual);
-        disposeSceneResources(petVisual);
-      }
-      scene.add(root);
-      petVisual = root;
-      petAnimator = createCompanionAnimator(model, gltf.animations || []);
-      petAnimator.transition('idle', 1, 0);
-      petSpecies = species;
-      petLoadingSpecies = null;
-    }, undefined, (error) => {
-      if (destroyed || token !== petLoadToken || selectedCompanionSpecies !== species) return;
-      console.warn(`The ${species} companion model could not be loaded; using its procedural fallback.`, error);
-      if (!petVisual?.userData.proceduralCompanion) attachProceduralCompanion(species);
-      petSpecies = species;
-      petLoadingSpecies = null;
-    });
   }
 
   function syncCompanionState(value) {
@@ -1200,7 +1067,6 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (!companionRuntime || speciesChanged) companionRuntime = createCompanionRuntime(player, terrainHeight, currentTide);
     if (speciesChanged) releaseCompanionVisual();
     if (!petVisual || speciesChanged) attachProceduralCompanion(choice.species);
-    if (speciesChanged || (!petLoadingSpecies && petVisual?.userData.proceduralCompanion)) loadCompanionModel(choice.species);
   }
 
   function chooseCompanion(species) {
@@ -1236,20 +1102,16 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       heightAt: terrainHeight,
       seaLevel: currentTide,
       supported: aboard,
-      supportY: aboard ? raftRuntime.y + 0.13 : 0
+      supportY: aboard ? raftRuntime.y + 0.13 : 0,
+      obstacles: worldObstacles,
+      radius: selectedCompanionSpecies === 'cat' ? 0.26 : 0.32,
+      worldHalf: WORLD_HALF
     });
     if (!petVisual) return;
     const speed = Math.hypot(companionRuntime.vx, companionRuntime.vz);
-    const running = speed > 6;
-    const walking = speed > 0.35;
-    const fade = 0.18;
-    petVisual.position.set(companionRuntime.x, companionRuntime.y + (petVisual.userData.proceduralCompanion && !walking ? Math.sin(player.elapsed * 2 + companionRuntime.x) * 0.012 : 0), companionRuntime.z);
+    petVisual.position.set(companionRuntime.x, companionRuntime.y, companionRuntime.z);
     petVisual.rotation.y = smoothAngle(petVisual.rotation.y, companionRuntime.yaw, 1 - Math.exp(-dt * 9));
-    if (petVisual.userData.proceduralCompanion) {
-      petVisual.rotation.z = walking ? Math.sin(player.elapsed * 11) * 0.035 : 0;
-    }
-    petAnimator?.transition(running ? 'run' : walking ? 'walk' : 'idle', running ? 1.1 : walking ? clamp(speed / 4.4, 0.68, 1.15) : 1, fade);
-    petAnimator?.update(dt);
+    updateProceduralCompanion(petVisual, { speed, elapsed: player.elapsed, dt });
   }
 
   function playHumanGesture(clip) {
@@ -1856,6 +1718,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const surface = sampleOceanSurface(player.x, player.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
       const swimming = player.swimming ? ground < surface.height + 0.26 : ground < surface.height - 0.08;
       player.swimming = swimming;
+      if (!swimming && openClanGatesNear(clanActivity.gates, player.x, player.z, 3.4) > 0) {
+        gameState.notify('The clan gate swings open as you approach.', 'info');
+      }
       const speed = playerMoveSpeed({ swimming, diving: swimming && controls.crouch, sprinting: controls.sprint, crouching: controls.crouch });
       const response = swimming ? 2.2 : moving ? 10 : 7;
       const motionBlend = motionEaseFactor(dt, response);
@@ -2226,8 +2091,6 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     gameState.patch({ gameReady: false });
     characterAnimator?.dispose();
     for (const actor of settlerActors) actor.animator?.dispose();
-    petAnimator?.dispose();
-    petAnimator = null;
     gltfAssets.dispose();
     postFx.dispose();
     disposeSceneResources(scene);

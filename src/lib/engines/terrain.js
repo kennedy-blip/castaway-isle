@@ -149,6 +149,60 @@ export function createTerrainGeometry(seed = 41, segments = 256, extent = 820) {
   return geometry;
 }
 
+export function flattenTerrainPads(geometry, pads, { flatRadius = 3.2, blendRadius = 7.6 } = {}) {
+  const position = geometry?.attributes?.position;
+  if (!position || !Array.isArray(pads) || pads.length === 0) return false;
+  const flat = Math.max(0.5, Number(flatRadius) || 3.2);
+  const blend = Math.max(flat + 0.5, Number(blendRadius) || 7.6);
+  const centers = pads.filter((pad) => Number.isFinite(pad?.x) && Number.isFinite(pad?.z)).map((pad) => ({
+    x: pad.x,
+    z: pad.z,
+    y: Number.isFinite(pad.y) ? pad.y : terrainSurfaceHeightAt(geometry, pad.x, pad.z)
+  })).filter((pad) => Number.isFinite(pad.y));
+  if (!centers.length) return false;
+
+  for (let index = 0; index < position.count; index += 1) {
+    const x = position.getX(index);
+    const z = position.getZ(index);
+    let nearest = null;
+    let nearestDistance = Infinity;
+    let weightedHeight = 0;
+    let totalWeight = 0;
+    for (const center of centers) {
+      const distance = Math.hypot(x - center.x, z - center.z);
+      if (distance < nearestDistance) { nearest = center; nearestDistance = distance; }
+      if (distance > blend) continue;
+      const t = Math.max(0, Math.min(1, (blend - distance) / (blend - flat)));
+      const weight = t * t * (3 - 2 * t);
+      weightedHeight += center.y * weight;
+      totalWeight += weight;
+    }
+    if (nearestDistance <= flat) {
+      position.setY(index, nearest.y);
+    } else if (totalWeight > 0) {
+      const influence = Math.min(1, totalWeight);
+      const target = weightedHeight / totalWeight;
+      position.setY(index, THREE.MathUtils.lerp(position.getY(index), target, influence));
+    }
+  }
+  position.needsUpdate = true;
+  geometry.computeVertexNormals();
+  let color = geometry.attributes.color;
+  if (!color || color.count !== position.count) {
+    color = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+    geometry.setAttribute('color', color);
+  }
+  const normal = geometry.attributes.normal;
+  const seed = Number.isFinite(geometry.userData?.seed) ? geometry.userData.seed : 41;
+  for (let index = 0; index < position.count; index += 1) {
+    const surfaceColor = colorFor(position.getX(index), position.getZ(index), position.getY(index), 1 - Math.max(0, normal.getY(index)), seed);
+    color.setXYZ(index, surfaceColor.r, surfaceColor.g, surfaceColor.b);
+  }
+  color.needsUpdate = true;
+  geometry.computeBoundingSphere();
+  return true;
+}
+
 export function terrainSurfaceHeightAt(geometry, x, z) {
   const { extent, step, seed, segments } = geometry?.userData || {};
   const fallbackSeed = Number.isFinite(seed) ? seed : 41;
