@@ -1,13 +1,14 @@
 import { solarPosition } from './timeOfDay.js';
+import { ART_DIRECTION_PALETTE as PALETTE } from './artDirectionPalette.js';
 
 // Tunable look-dev targets for the six day/night and weather lighting states (U16).
 export const LIGHTING_STATES = Object.freeze({
   dawn: Object.freeze({
-    ambient: 0.72, sunIntensity: 1.42, fogColor: '#c59d88', skyTop: '#41738b', skyMiddle: '#8eafb4', skyHorizon: '#f0ad88',
-    fogDensity: 0.0017, sunColor: '#ffd0a0', warmth: 0.72, coolness: 0.04, saturation: 1.05, bloomStrength: 0.2
+    ambient: 0.72, sunIntensity: 1.42, fogColor: PALETTE.ridgeMist, skyTop: PALETTE.skyTeal, skyMiddle: PALETTE.ridgeMist, skyHorizon: PALETTE.skyGold,
+    fogDensity: 0.0017, sunColor: PALETTE.skyGold, warmth: 0.72, coolness: 0.04, saturation: 1.05, bloomStrength: 0.2
   }),
   day: Object.freeze({
-    ambient: 1.22, sunIntensity: 2.68, fogColor: '#a8c9c9', skyTop: '#397c8d', skyMiddle: '#83b4b7', skyHorizon: '#9cc5c5',
+    ambient: 1.22, sunIntensity: 2.68, fogColor: PALETTE.ridgeMist, skyTop: PALETTE.skyTeal, skyMiddle: PALETTE.ridgeMist, skyHorizon: PALETTE.ridgeMist,
     fogDensity: 0.00135, sunColor: '#fff2d5', warmth: 0.06, coolness: 0.02, saturation: 1.02, bloomStrength: 0.18
   }),
   dusk: Object.freeze({

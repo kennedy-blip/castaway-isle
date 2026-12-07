@@ -1,15 +1,19 @@
 import { normalizeSeed, xoshiro128ss } from './islandWorldgen.js';
+import { ART_DIRECTION_PALETTE as PALETTE, FOREST_HEIGHT_CLASSES } from './artDirectionPalette.js';
 
 export const SEASONAL_TREE_SPECIES = Object.freeze(['miombo', 'acacia', 'wild-fig', 'baobab']);
+export const FOREST_MODEL_HEIGHTS = Object.freeze({ miombo: 8, acacia: 8.3, 'wild-fig': 8.3, baobab: 6.6 });
+export const CANOPY_COVERAGE_HEIGHT = 30;
 export const FOREST_SEASONS = Object.freeze(['wet-flush', 'late-wet', 'dry-transition', 'dry-season']);
 export const DAYS_PER_FOREST_SEASON = 21;
 export const FOREST_YEAR_DAYS = DAYS_PER_FOREST_SEASON * FOREST_SEASONS.length;
 
+const [deepFoliage, forestFoliage, shadedFoliage, broadleafFoliage, sunlitFoliage] = PALETTE.foliage;
 const CANOPY_PALETTES = Object.freeze({
-  miombo: Object.freeze({ 'wet-flush': '#a0c775', 'late-wet': '#4e7c45', 'dry-transition': '#c8703c', 'dry-season': '#8e6846' }),
-  acacia: Object.freeze({ 'wet-flush': '#a6c66c', 'late-wet': '#638548', 'dry-transition': '#d0ad4a', 'dry-season': '#9b8550' }),
-  'wild-fig': Object.freeze({ 'wet-flush': '#91b967', 'late-wet': '#39744a', 'dry-transition': '#597d4a', 'dry-season': '#4d7147' }),
-  baobab: Object.freeze({ 'wet-flush': '#8fb866', 'late-wet': '#547945', 'dry-transition': '#b7773b', 'dry-season': '#756247' })
+  miombo: Object.freeze({ 'wet-flush': sunlitFoliage, 'late-wet': broadleafFoliage, 'dry-transition': shadedFoliage, 'dry-season': deepFoliage }),
+  acacia: Object.freeze({ 'wet-flush': sunlitFoliage, 'late-wet': broadleafFoliage, 'dry-transition': broadleafFoliage, 'dry-season': forestFoliage }),
+  'wild-fig': Object.freeze({ 'wet-flush': broadleafFoliage, 'late-wet': forestFoliage, 'dry-transition': forestFoliage, 'dry-season': shadedFoliage }),
+  baobab: Object.freeze({ 'wet-flush': broadleafFoliage, 'late-wet': shadedFoliage, 'dry-transition': sunlitFoliage, 'dry-season': deepFoliage })
 });
 
 const DRY_COVERAGE = Object.freeze({ miombo: 0.36, acacia: 0.48, 'wild-fig': 0.92, baobab: 0.08 });
@@ -25,7 +29,7 @@ export function forestSeasonForDay(day = 1) {
 }
 
 export function treeCanopyProfile(species, season = 'late-wet') {
-  if (species === 'palm') return { color: '#39734b', coverage: 1, deciduous: false };
+  if (species === 'palm') return { color: PALETTE.foliage[3], coverage: 1, deciduous: false };
   const kind = CANOPY_PALETTES[species] ? species : 'miombo';
   const phase = FOREST_SEASONS.includes(season) ? season : 'late-wet';
   const coverage = phase === 'dry-season'
@@ -47,6 +51,13 @@ function chooseSpecies(random, height) {
   if (choice < 0.57) return 'acacia';
   if (choice < 0.82) return 'wild-fig';
   return 'baobab';
+}
+
+function chooseForestHeight(random) {
+  const classRoll = random.next();
+  const sizeClass = classRoll < 0.18 ? 'sapling' : classRoll < 0.6 ? 'mid' : 'tall';
+  const [minimum, maximum] = FOREST_HEIGHT_CLASSES[sizeClass];
+  return { sizeClass, height: minimum + random.next() * (maximum - minimum) };
 }
 
 function inZone(x, z, zones) {
@@ -84,12 +95,12 @@ export function generateForestLayout({
     if (!Number.isFinite(y) || y < 5.5 || y > 53 || isWater(x, z, 1.2) || inZone(x, z, zones) || inZone(x, z, clearings)) continue;
     if (random.next() < 0.18) continue;
     const species = chooseSpecies(random, y);
-    const scale = 0.76 + random.next() * 0.66;
-    const height = species === 'palm' ? 8.6
-      : species === 'baobab' ? 6.5
-        : species === 'acacia' ? 8.5
-          : species === 'wild-fig' ? 9.1
-            : 8.0;
+    const size = species === 'palm'
+      ? { sizeClass: 'palm', height: 6 + random.next() * 3 }
+      : chooseForestHeight(random);
+    const scale = species === 'palm'
+      ? 0.82 + random.next() * 0.4
+      : size.height / FOREST_MODEL_HEIGHTS[species];
     const radiusBySpecies = species === 'palm' ? 0.56
       : species === 'baobab' ? 0.84
         : species === 'acacia' ? 0.48
@@ -103,8 +114,11 @@ export function generateForestLayout({
       z,
       yaw: random.next() * Math.PI * 2,
       scale,
-      height: height * scale,
+      height: size.height,
+      sizeClass: size.sizeClass,
+      canopy: y <= CANOPY_COVERAGE_HEIGHT,
       radius: radiusBySpecies * scale,
+      lean: species === 'palm' ? (random.next() - 0.5) * 0.18 : 0,
       phase: random.next() * Math.PI * 2
     });
   }

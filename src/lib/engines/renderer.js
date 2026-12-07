@@ -32,7 +32,7 @@ import { createHarborVisuals } from './harborVisuals.js';
 import { getHumanFacingYaw, HUMAN_TURN_RATE, playerMoveSpeed, selectHumanMotion, turnHumanYaw } from './humanMotion.js';
 import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
 import { createFeedbackSystem } from './feedbackSystem.js';
-import { geometrySafeCameraPosition, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose, keepCameraAboveGround } from './cameraRig.js';
+import { clampFirstPersonEntryPitch, geometrySafeCameraPosition, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose, keepCameraAboveGround } from './cameraRig.js';
 import { createSettlerSimulation } from './settlers.js';
 import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
 import { CLAN_HOUSING_CLEARINGS, createClanCamps, updateClanCamps } from './clanCamps.js';
@@ -44,8 +44,11 @@ import { carveFreshwaterBasins, isInsideFreshwaterPond } from './islandEcology.j
 import { companionOrDefault, createCompanionChoice, createCompanionRuntime, normalizeCompanion, setCompanionMode, stepCompanion } from './companionAI.js';
 import { createProceduralCompanion, updateProceduralCompanion } from './companionVisuals.js';
 import { GRASS_WIND_UNIFORM, setGrassWindTime } from './foliageWind.js';
-import { generateForestLayout } from './forestEcology.js';
-import { createForestVisuals, updateForestVisuals } from './forestVisuals.js';
+import { ART_DIRECTION_PALETTE as PALETTE } from './artDirectionPalette.js';
+import { CANOPY_COVERAGE_HEIGHT, generateForestLayout } from './forestEcology.js';
+import { createForestVisuals, setForestVisualQuality, updateForestVisuals } from './forestVisuals.js';
+import { createPalmVisuals, setPalmVisualQuality, updatePalmVisuals } from './palmVisuals.js';
+import { createMountainStipple, setMountainStippleQuality } from './mountainStipple.js';
 import { moveCircleWithObstacles } from './worldCollision.js';
 import { installStylizedShadingOnObject } from './stylizedShading.js';
 import { getInteractableHighlightIntensity } from './resourceHighlight.js';
@@ -83,9 +86,9 @@ function makeSky(scene) {
   const colors = [];
   const position = geometry.attributes.position;
   const heightWeights = new Float32Array(position.count);
-  const upper = new THREE.Color('#3d7785');
-  const middle = new THREE.Color('#8fbabb');
-  const horizon = new THREE.Color('#e9b394');
+  const upper = new THREE.Color(PALETTE.skyTeal);
+  const middle = new THREE.Color(PALETTE.ridgeMist);
+  const horizon = new THREE.Color(PALETTE.skyGold);
   const color = new THREE.Color();
   for (let i = 0; i < position.count; i += 1) {
     const height = clamp(position.getY(i) / 1000, -1, 1);
@@ -98,8 +101,8 @@ function makeSky(scene) {
   const sky = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.BackSide, depthWrite: false, fog: false }));
   sky.name = 'procedural island sky';
   scene.add(sky);
-  scene.background = new THREE.Color('#9dc6c5');
-  scene.fog = new THREE.FogExp2('#aac8c5', 0.00145);
+  scene.background = new THREE.Color(PALETTE.skyTeal);
+  scene.fog = new THREE.FogExp2(PALETTE.ridgeMist, 0.00145);
   const hemisphere = new THREE.HemisphereLight(0xd7f0e7, 0x3a493b, 1.5);
   scene.add(hemisphere);
   // The directional source remains as the time-of-day model; CSM supplies the live scene lights.
@@ -166,122 +169,18 @@ function createOcean(scene) {
   return water;
 }
 
-function createPalmTrunkGeometry() {
-  const height = 8.6;
-  const rings = 12;
-  const sides = 8;
-  const positions = [];
-  const indices = [];
-  for (let ring = 0; ring <= rings; ring += 1) {
-    const t = ring / rings;
-    const radius = 0.57 - t * 0.36;
-    const bendX = Math.sin(t * Math.PI) * 0.16;
-    const bendZ = Math.sin(t * Math.PI * 2) * 0.06;
-    for (let side = 0; side < sides; side += 1) {
-      const angle = side / sides * TAU;
-      positions.push(bendX + Math.cos(angle) * radius, height * t, bendZ + Math.sin(angle) * radius);
-    }
-  }
-  for (let ring = 0; ring < rings; ring += 1) {
-    for (let side = 0; side < sides; side += 1) {
-      const a = ring * sides + side;
-      const b = ring * sides + (side + 1) % sides;
-      const c = (ring + 1) * sides + side;
-      const d = (ring + 1) * sides + (side + 1) % sides;
-      indices.push(a, c, b, b, c, d);
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function createPalmFrondGeometry() {
-  const positions = [];
-  const indices = [];
-  const colors = [];
-  const addTriangle = (a, b, c, shade) => {
-    const start = positions.length / 3;
-    positions.push(...a, ...b, ...c);
-    for (let vertex = 0; vertex < 3; vertex += 1) colors.push(0.78 + shade * 0.18, 0.92 + shade * 0.08, 0.72 + shade * 0.2);
-    indices.push(start, start + 1, start + 2);
-  };
-  const length = 5.65;
-  for (let segment = 0; segment < 22; segment += 1) {
-    const t = segment / 22;
-    const next = (segment + 1) / 22;
-    const y0 = -0.82 * t;
-    const y1 = -0.82 * next;
-    const z0 = -length * t;
-    const z1 = -length * next;
-    addTriangle([-0.028, y0, z0], [0.028, y0, z0], [-0.028, y1, z1], 0.45);
-    addTriangle([0.028, y0, z0], [0.028, y1, z1], [-0.028, y1, z1], 0.45);
-    for (const side of [-1, 1]) {
-      const width0 = 0.06 + Math.sin(Math.PI * t) * 0.48;
-      const width1 = 0.06 + Math.sin(Math.PI * next) * 0.48;
-      const tipZ = -0.56 * (1 - t);
-      const base = [side * 0.025, y0, z0];
-      const mid = [side * width0 * 0.42, y0 - 0.1, z0 + tipZ * 0.36];
-      const tip = [side * width0, y0 - 0.2, z0 + tipZ];
-      const nextBase = [side * 0.025, y1, z1];
-      const nextTip = [side * width1, y1 - 0.18, z1 - 0.56 * (1 - next)];
-      addTriangle(base, mid, tip, side > 0 ? 0.75 : 0.3);
-      addTriangle(base, tip, nextBase, side > 0 ? 0.62 : 0.38);
-      addTriangle(nextBase, tip, nextTip, side > 0 ? 0.5 : 0.25);
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed), day = 1, clearings = []) {
+function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed), day = 1, clearings = [], quality = 'balanced') {
   const random = seededRandom(seed + 803);
   const trees = generateForestLayout({
     seed, heightAt, isWater: isInsideFreshwaterPond, count: 520,
     clearings: [...clearings, ...CLAN_HOUSING_CLEARINGS]
   });
-  const palms = trees.filter((tree) => tree.species === 'palm');
-  const seasonalForest = createForestVisuals(scene, trees.filter((tree) => tree.species !== 'palm'), { day });
-  const trunks = new THREE.InstancedMesh(createPalmTrunkGeometry(), new THREE.MeshStandardMaterial({ color: '#795438', roughness: 0.95 }), palms.length);
-  const fronds = new THREE.InstancedMesh(createPalmFrondGeometry(), new THREE.MeshStandardMaterial({ color: '#376b4d', roughness: 0.9, side: THREE.DoubleSide, vertexColors: true }), palms.length * 7);
-  trunks.name = 'instanced palm trunks';
-  fronds.name = 'instanced palm fronds';
-  trunks.castShadow = true;
-  trunks.receiveShadow = true;
-  fronds.castShadow = true;
-  fronds.receiveShadow = true;
-  const treeDummy = new THREE.Object3D();
-  const frondDummy = new THREE.Object3D();
-  palms.forEach((tree, treeIndex) => {
-    treeDummy.position.set(tree.x, tree.y, tree.z);
-    treeDummy.rotation.y = tree.yaw;
-    treeDummy.scale.setScalar(tree.scale);
-    treeDummy.updateMatrix();
-    trunks.setMatrixAt(treeIndex, treeDummy.matrix);
-    trunks.setColorAt(treeIndex, new THREE.Color().setHSL(0.075 + random() * 0.025, 0.28 + random() * 0.16, 0.25 + random() * 0.13));
-    for (let leaf = 0; leaf < 7; leaf += 1) {
-      const direction = leaf / 7 * TAU + tree.yaw;
-      const index = treeIndex * 7 + leaf;
-      frondDummy.position.set(tree.x + Math.cos(direction) * 0.12 * tree.scale, tree.y + 8.05 * tree.scale, tree.z + Math.sin(direction) * 0.12 * tree.scale);
-      frondDummy.rotation.set(0.08, direction, -0.04);
-      frondDummy.scale.setScalar(tree.scale);
-      frondDummy.updateMatrix();
-      fronds.setMatrixAt(index, frondDummy.matrix);
-      fronds.setColorAt(index, new THREE.Color().setHSL(0.29 + random() * 0.045, 0.34 + random() * 0.24, 0.27 + random() * 0.17));
-    }
-  });
-  trunks.computeBoundingSphere();
-  fronds.computeBoundingSphere();
-  if (trunks.instanceColor) trunks.instanceColor.needsUpdate = true;
-  if (fronds.instanceColor) fronds.instanceColor.needsUpdate = true;
-  scene.add(trunks, fronds);
-
+  const canopyTrees = trees.filter((tree) => tree.canopy !== false && tree.species !== 'palm');
+  const palms = trees.filter((tree) => tree.species === 'palm' && tree.canopy !== false);
+  const aboveTreeline = trees.filter((tree) => tree.y > CANOPY_COVERAGE_HEIGHT);
+  const seasonalForest = createForestVisuals(scene, canopyTrees, { day, quality });
+  const palmVisuals = createPalmVisuals(scene, palms, { quality });
+  const mountainStipple = createMountainStipple(scene, aboveTreeline, { quality });
   const grassGeometry = new THREE.BufferGeometry();
   grassGeometry.setAttribute('position', new THREE.Float32BufferAttribute([
     -0.09, 0, 0, 0, 0.76, 0, 0.09, 0, 0,
@@ -290,7 +189,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   ], 3));
   grassGeometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8]);
   grassGeometry.computeVertexNormals();
-  const grassMaterial = new THREE.MeshStandardMaterial({ color: '#788d52', roughness: 1, side: THREE.DoubleSide });
+  const grassMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1, side: THREE.DoubleSide });
   grassMaterial.onBeforeCompile = (shader) => {
     shader.uniforms[GRASS_WIND_UNIFORM] = { value: 0 };
     shader.vertexShader = shader.vertexShader.replace('#include <common>', `#include <common>\nuniform float ${GRASS_WIND_UNIFORM};`);
@@ -318,7 +217,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     grassDummy.scale.set(scale, scale, scale);
     grassDummy.updateMatrix();
     grass.setMatrixAt(grassCount, grassDummy.matrix);
-    grass.setColorAt(grassCount, new THREE.Color().setHSL(0.22 + random() * 0.07, 0.22 + random() * 0.3, 0.34 + random() * 0.22));
+    grass.setColorAt(grassCount, new THREE.Color(PALETTE.grass[0]).lerp(new THREE.Color(PALETTE.grass[1]), random()));
     grassCount += 1;
   }
   grass.count = grassCount;
@@ -327,7 +226,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
   scene.add(grass);
 
   const rockGeometry = new THREE.IcosahedronGeometry(1, 1);
-  const rockMesh = new THREE.InstancedMesh(rockGeometry, new THREE.MeshStandardMaterial({ color: '#77817a', roughness: 1 }), 150);
+  const rockMesh = new THREE.InstancedMesh(rockGeometry, new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 1 }), 150);
   const dummy = new THREE.Object3D();
   const rocks = [];
   const rockClearings = [
@@ -351,7 +250,7 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     dummy.scale.set(scaleX, scaleY, scaleZ);
     dummy.updateMatrix();
     rockMesh.setMatrixAt(rockCount, dummy.matrix);
-    rockMesh.setColorAt(rockCount, new THREE.Color().setHSL(0.24 + random() * 0.08, 0.07 + random() * 0.11, 0.32 + random() * 0.22));
+    rockMesh.setColorAt(rockCount, new THREE.Color(PALETTE.rock).offsetHSL(0, 0, (random() - 0.5) * 0.04));
     rocks.push({ x, y, z, radius: Math.max(scaleX, scaleZ) * 0.74, height: scaleY * 0.95, kind: 'boulder' });
     rockCount += 1;
   }
@@ -369,39 +268,27 @@ function addFoliage(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, seed)
     type: 'circle', kind: 'boulder', x: rock.x, z: rock.z, y: rock.y,
     radius: rock.radius, height: rock.height
   }));
+  const fullCanopyTrees = trees.filter((tree) => tree.canopy !== false);
   return {
-    trees, palms, rocks, obstacles: [...treeObstacles, ...rockObstacles], seasonalForest,
-    trunks, fronds, grass, grassCount,
-    trunkDummy: new THREE.Object3D(), frondDummy: new THREE.Object3D()
+    trees, canopyTrees, fullCanopyTrees, palms, aboveTreeline, rocks,
+    obstacles: [...treeObstacles, ...rockObstacles], seasonalForest, palmVisuals, mountainStipple,
+    grass, grassCount
   };
 }
 
-function updateFoliage(foliage, elapsed, windSpeed, day = 1) {
+function updateFoliage(foliage, elapsed, day = 1) {
   if (!foliage) return;
-  const { trunkDummy, frondDummy } = foliage;
-  const sway = Math.max(0.2, Math.min(2.4, 0.42 + windSpeed * 0.075));
-  foliage.palms.forEach((tree, treeIndex) => {
-    const gust = Math.sin(elapsed * 0.63 + tree.phase) * 0.035 * sway;
-    trunkDummy.position.set(tree.x, tree.y, tree.z);
-    trunkDummy.rotation.set(gust * 0.12, tree.yaw, -gust * 0.2);
-    trunkDummy.scale.setScalar(tree.scale);
-    trunkDummy.updateMatrix();
-    foliage.trunks.setMatrixAt(treeIndex, trunkDummy.matrix);
-    for (let leaf = 0; leaf < 7; leaf += 1) {
-      const direction = leaf / 7 * TAU + tree.yaw;
-      const index = treeIndex * 7 + leaf;
-      frondDummy.position.set(tree.x + Math.cos(direction) * 0.12 * tree.scale, tree.y + 8.05 * tree.scale, tree.z + Math.sin(direction) * 0.12 * tree.scale);
-      frondDummy.rotation.set(0.08 + gust * 0.6, direction, -0.04 + gust);
-      frondDummy.scale.setScalar(tree.scale);
-      frondDummy.updateMatrix();
-      foliage.fronds.setMatrixAt(index, frondDummy.matrix);
-    }
-  });
-  foliage.trunks.instanceMatrix.needsUpdate = true;
-  foliage.fronds.instanceMatrix.needsUpdate = true;
+  updatePalmVisuals(foliage.palmVisuals, elapsed);
   const grassShader = foliage.grass.material.userData.windShader;
   setGrassWindTime(grassShader, elapsed);
   updateForestVisuals(foliage.seasonalForest, elapsed, day);
+}
+
+function setFoliageQuality(foliage, quality) {
+  if (!foliage) return;
+  setPalmVisualQuality(foliage.palmVisuals, quality);
+  setForestVisualQuality(foliage.seasonalForest, quality);
+  setMountainStippleQuality(foliage.mountainStipple, quality);
 }
 
 
@@ -551,8 +438,8 @@ function createResources(scene, seed, heightAt = (x, z) => islandHeightAt(x, z, 
   const nodes = [];
   const materials = {
     stick: new THREE.MeshStandardMaterial({ color: '#8a6042', roughness: 1 }), stone: new THREE.MeshStandardMaterial({ color: '#89958f', roughness: 1 }),
-    coconut: new THREE.MeshStandardMaterial({ color: '#805b3d', roughness: 0.95 }), fiber: new THREE.MeshStandardMaterial({ color: '#a2a773', roughness: 1 }),
-    palmLeaf: new THREE.MeshStandardMaterial({ color: '#4b8052', roughness: 0.95, side: THREE.DoubleSide }), clay: new THREE.MeshStandardMaterial({ color: '#a87551', roughness: 1 }),
+    coconut: new THREE.MeshStandardMaterial({ color: PALETTE.coconut, roughness: 0.95 }), fiber: new THREE.MeshStandardMaterial({ color: '#a2a773', roughness: 1 }),
+    palmLeaf: new THREE.MeshStandardMaterial({ color: PALETTE.foliage[3], roughness: 0.95, side: THREE.DoubleSide }), clay: new THREE.MeshStandardMaterial({ color: '#a87551', roughness: 1 }),
     flint: new THREE.MeshStandardMaterial({ color: '#313c3d', roughness: 0.55, metalness: 0.12 }), bamboo: new THREE.MeshStandardMaterial({ color: '#9ba766', roughness: 0.85 }),
     shell: new THREE.MeshStandardMaterial({ color: '#d4ad91', roughness: 0.55 }), driftwood: new THREE.MeshStandardMaterial({ color: '#654d3c', roughness: 1 }),
     resin: new THREE.MeshStandardMaterial({ color: '#d18a43', roughness: 0.3, emissive: '#4d2609', emissiveIntensity: 0.25 })
@@ -763,6 +650,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const savedCompanion = companionOrDefault(savedState.companion);
   const initialQuality = get(settings).quality || 'balanced';
   let quality = initialQuality;
+  let foliage = null;
   let basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.65);
   const scene = new THREE.Scene();
   const renderer = createWebGLRenderer(canvas, { pixelRatio: basePixelRatio * renderScaleForQuality(quality) });
@@ -775,6 +663,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     quality = change.quality;
     postFx.setQuality(quality);
     shadowCascades.setQuality(quality);
+    setFoliageQuality(foliage, quality);
     shadowFrustumFov = camera.fov;
     renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
     resize();
@@ -822,8 +711,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const water = createOcean(scene);
   const waterfall = createWaterfallVisuals(scene, terrainHeight, { spring: freshwaterPonds.find((pond) => pond.id === 'veilwater-spring') });
   const waterfallClearings = makeWaterfallClearings(waterfall);
-  const foliage = addFoliage(scene, SEED, terrainHeight, savedState.day || 1, waterfallClearings);
-  const wildlife = createWildlifeVisuals(scene, { seed: SEED, heightAt: terrainHeight, trees: foliage.trees, ponds: freshwaterPonds });
+  foliage = addFoliage(scene, SEED, terrainHeight, savedState.day || 1, waterfallClearings, quality);
+  const wildlife = createWildlifeVisuals(scene, { seed: SEED, heightAt: terrainHeight, trees: foliage.fullCanopyTrees, ponds: freshwaterPonds });
   const clouds = addClouds(scene);
   const gulls = addGulls(scene);
   const wreck = createWreck(scene);
@@ -917,16 +806,28 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     ? savedPlayer.y
     : spawnGround;
   const startPlayerY = savedPlayer.swimming ? savedPlayerY : Math.max(savedPlayerY, spawnGround);
+  const initialFirstPerson = Boolean(get(settings).firstPerson);
   let player = {
     x: startX,
     y: startPlayerY,
     z: startZ,
-    vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
+    vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180,
+    pitch: initialFirstPerson ? clampFirstPersonEntryPitch(-0.13) : -0.13,
     grounded: savedPlayer.grounded !== false, coyoteTime: 0, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
-    firstPerson: get(settings).firstPerson, stepPhase: 0, oxygen: savedPlayer.oxygen ?? 45,
+    firstPerson: initialFirstPerson, stepPhase: 0, oxygen: savedPlayer.oxygen ?? 45,
     bodyTemp: savedPlayer.bodyTemp ?? 36.8, elapsed: Number.isFinite(savedState.sceneTime) ? savedState.sceneTime : 0,
     simClock: savedClock, vitalsElapsed: 0, fireElapsed: 0, publishElapsed: 0
   };
+  actor.visible = !player.firstPerson;
+  animatedActor.visible = !player.firstPerson;
+  function setCameraMode(mode) {
+    const firstPerson = mode === 'first' || mode === true;
+    if (firstPerson && !player.firstPerson) player.pitch = clampFirstPersonEntryPitch(player.pitch);
+    player.firstPerson = firstPerson;
+    actor.visible = !firstPerson && !characterReady;
+    animatedActor.visible = !firstPerson;
+    return player.firstPerson;
+  }
   let cameraDistance = 7.7;
   let weatherType = ['clear', 'trade', 'squall', 'storm'].includes(savedState.weather) ? savedState.weather : 'clear';
   let weatherTransitionFrom = weatherType;
@@ -1036,7 +937,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const cameraRollAxis = new THREE.Vector3(0, 0, 1);
   const cameraCollisionRaycaster = new THREE.Raycaster();
   const input = createInputRouter(canvas, (action, value) => {
-    if (action === 'camera') player.firstPerson = Boolean(value);
+    if (action === 'camera') setCameraMode(Boolean(value));
     if (action === 'interact') interact();
     if (action === 'use') useItem();
     if (action === 'journal') onAction('journal');
@@ -1927,7 +1828,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     setCompanion: chooseCompanion, setCompanionMode: changeCompanionMode,
     setTouchStick: input.setTouchStick, setLookDelta: input.setLookDelta, setAction: input.setAction,
     zoom: (amount) => { cameraDistance = clamp(cameraDistance + Number(amount || 0), 4.4, 15); },
-    setCameraMode: (mode) => { player.firstPerson = mode === 'first'; },
+    setCameraMode,
     setPaused: (paused) => {
       hostPaused = Boolean(paused);
       gameState.patch({ paused: hostPaused });
@@ -1939,6 +1840,163 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   };
   unsubscribeCompanion = gameState.subscribe((state) => syncCompanionState(state.companion));
   setGameController(controller);
+
+  let qaHook = null;
+  let qaStyle = null;
+  if (import.meta.env.DEV && typeof window !== 'undefined') {
+    const qaNumber = (value) => value == null || value === '' || !Number.isFinite(Number(value)) ? null : Number(value);
+    const parseQaHour = (value) => {
+      let numeric = qaNumber(value);
+      if (typeof value === 'string' && /^\d{1,2}:\d{2}$/.test(value.trim())) {
+        const [hours, minutes] = value.trim().split(':').map(Number);
+        numeric = hours + minutes / 60;
+      }
+      return numeric == null ? null : ((numeric % 24) + 24) % 24;
+    };
+    const qaSnapCamera = () => {
+      if (player.firstPerson) {
+        const pose = terrainSafeFirstPersonCameraPose(player, player.yaw, player.pitch, terrainHeight);
+        let safe = keepCameraAboveGround(pose.position, terrainHeight, 0.48);
+        safe = pushCameraOutOfGeometry(safe, cameraCollisionRaycaster, cameraColliders, { radius: 0.16 });
+        safe = keepCameraAboveGround(safe, terrainHeight, 0.48);
+        camera.position.set(safe.x, safe.y, safe.z);
+        camera.lookAt(pose.lookAt.x, pose.lookAt.y, pose.lookAt.z);
+        target.set(pose.target.x, pose.target.y, pose.target.z);
+      } else {
+        target.set(player.x, player.y + 1.28, player.z);
+        const desired = {
+          x: player.x - Math.sin(player.yaw) * Math.cos(player.pitch) * cameraDistance,
+          y: player.y + 2.1 + Math.sin(player.pitch) * cameraDistance,
+          z: player.z + Math.cos(player.yaw) * Math.cos(player.pitch) * cameraDistance
+        };
+        let safe = terrainSafeCameraPosition(target, desired, terrainHeight, { clearance: 0.52 });
+        safe = geometrySafeCameraPosition(target, safe, cameraCollisionRaycaster, cameraColliders);
+        safe = keepCameraAboveGround(safe, terrainHeight, 0.52);
+        safe = pushCameraOutOfGeometry(safe, cameraCollisionRaycaster, cameraColliders, { radius: 0.16 });
+        safe = keepCameraAboveGround(safe, terrainHeight, 0.52);
+        camera.position.set(safe.x, safe.y, safe.z);
+        camera.lookAt(target);
+      }
+      actor.position.set(player.x, player.y, player.z);
+      actor.rotation.y = visualYaw;
+      animatedActor.position.set(player.x, player.y, player.z);
+      animatedActor.rotation.y = visualYaw;
+      cameraLook.copy(target);
+      cameraPosition.copy(camera.position);
+      cameraShakeTarget.copy(target);
+      camera.updateMatrixWorld();
+      hasCameraHistory = false;
+    };
+    const qaState = () => {
+      const direction = camera.getWorldDirection(new THREE.Vector3());
+      return {
+        clock: player.simClock,
+        player: {
+          x: player.x, y: player.y, z: player.z,
+          yaw: player.yaw, pitch: player.pitch,
+          firstPerson: player.firstPerson,
+          swimming: player.swimming, grounded: player.grounded
+        },
+        camera: {
+          position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+          direction: { x: direction.x, y: direction.y, z: direction.z }
+        }
+      };
+    };
+    const qaSetTime = (value) => {
+      const hour = parseQaHour(value);
+      if (hour == null) return false;
+      player.simClock = hour;
+      currentTide = tideHeight(player.simClock) * 0.42;
+      gameState.patch({ clock: player.simClock, tide: currentTide });
+      return player.simClock;
+    };
+    const qaSetPose = (pose = {}) => {
+      const x = qaNumber(pose.x);
+      const z = qaNumber(pose.z);
+      const y = qaNumber(pose.y);
+      if (x != null) player.x = x;
+      if (z != null) player.z = z;
+      const ground = terrainHeight(player.x, player.z);
+      player.y = y ?? (Number.isFinite(ground) ? ground : player.y);
+      player.vx = 0; player.vy = 0; player.vz = 0;
+      player.swimming = Boolean(pose.swimming ?? false);
+      player.diving = Boolean(pose.diving ?? false);
+      player.grounded = pose.grounded ?? !player.swimming;
+      player.stepPhase = 0;
+      const yaw = qaNumber(pose.yaw);
+      const heading = qaNumber(pose.heading);
+      const pitch = qaNumber(pose.pitch);
+      if (yaw != null) player.yaw = yaw;
+      else if (heading != null) player.yaw = heading * Math.PI / 180;
+      if (pitch != null) player.pitch = clamp(pitch, -0.58, 0.34);
+      visualYaw = Math.PI - player.yaw;
+      if (pose.firstPerson != null || pose.mode != null) {
+        const firstPerson = pose.firstPerson == null ? pose.mode === 'first' : Boolean(pose.firstPerson);
+        setCameraMode(firstPerson);
+        settings.update((value) => ({ ...value, firstPerson }));
+      }
+      const requestedTime = pose.time ?? pose.hour ?? pose.clock;
+      if (requestedTime != null) qaSetTime(requestedTime);
+      qaSnapCamera();
+      const state = get(gameState);
+      gameState.patch({
+        clock: player.simClock,
+        tide: currentTide,
+        player: {
+          ...state.player,
+          x: player.x, y: player.y, z: player.z,
+          heading: ((player.yaw * 180 / Math.PI) % 360 + 360) % 360,
+          swimming: player.swimming, diving: player.diving, grounded: player.grounded
+        }
+      });
+      render(0, 1 / 60);
+      return qaState();
+    };
+    qaStyle = document.createElement('style');
+    qaStyle.dataset.castawayQa = 'true';
+    qaStyle.textContent = `
+      html[data-castaway-qa-hide-hud="true"] .game-header,
+      html[data-castaway-qa-hide-hud="true"] .hud-layer,
+      html[data-castaway-qa-hide-hud="true"] .shipwreck-intro,
+      html[data-castaway-qa-hide-hud="true"] .cinematic-tint,
+      html[data-castaway-qa-hide-hud="true"] .sos-flash,
+      html[data-castaway-qa-hide-hud="true"] .game-toast,
+      html[data-castaway-qa-hide-hud="true"] .action-impact,
+      html[data-castaway-qa-hide-hud="true"] .ending-scrim { visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+    `;
+    document.head.appendChild(qaStyle);
+    qaHook = {
+      set: qaSetPose,
+      setPose: qaSetPose,
+      setPlayerPose: qaSetPose,
+      setTime: qaSetTime,
+      setClock: qaSetTime,
+      setCameraMode,
+      pause: controller.setPaused,
+      pauseRender: () => { loop.stop(); return true; },
+      resumeRender: () => { loop.start(); return true; },
+      hideHud: (hidden = true) => {
+        if (hidden) document.documentElement.setAttribute('data-castaway-qa-hide-hud', 'true');
+        else document.documentElement.removeAttribute('data-castaway-qa-hide-hud');
+        return Boolean(hidden);
+      },
+      advance: (value = 1) => {
+        let remaining = clamp(qaNumber(value) ?? 1, 0, 5);
+        while (remaining > 1e-6) {
+          const dt = Math.min(1 / 60, remaining);
+          tick(dt);
+          remaining -= dt;
+        }
+        qaSnapCamera();
+        render(0, 1 / 60);
+        return qaState();
+      },
+      get: qaState,
+      inspect: qaState
+    };
+    window.__qa = qaHook;
+  }
 
   function tick(dt) {
     player.elapsed += dt;
@@ -2315,7 +2373,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     water.material.uniforms.uFogDensity.value = lighting.fogDensity;
     updateClouds(clouds, delta);
     const wind = weatherForcing(weatherType).wind;
-    updateFoliage(foliage, player.elapsed, wind, islandDay);
+    updateFoliage(foliage, player.elapsed, islandDay);
     updateClanCamps(clanCamps, player.elapsed, wind, lighting.daylight);
     const motionPreferences = get(settings);
     updateWaterfallVisuals(waterfall, player.elapsed, {
@@ -2471,6 +2529,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   function stop() {
     if (destroyed) return;
     destroyed = true;
+    if (qaHook && window.__qa === qaHook) delete window.__qa;
+    qaStyle?.remove();
+    document.documentElement.removeAttribute('data-castaway-qa-hide-hud');
     loop.stop();
     clearTimeout(ghostTimer);
     clearTimeout(morseTimer);

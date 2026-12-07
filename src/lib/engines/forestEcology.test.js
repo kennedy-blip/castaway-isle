@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateForestLayout, forestSeasonForDay, SEASONAL_TREE_SPECIES, treeCanopyProfile } from './forestEcology.js';
+import { ART_DIRECTION_PALETTE, FOREST_HEIGHT_CLASSES } from './artDirectionPalette.js';
+import { CANOPY_COVERAGE_HEIGHT, generateForestLayout, forestSeasonForDay, SEASONAL_TREE_SPECIES, treeCanopyProfile } from './forestEcology.js';
 
 test('forest placements are reproducible, biome-weighted, and reserve settlement, spawn, and water clearings', () => {
   const heightAt = (x, z) => 10 + Math.sin(x * 0.03) * 8 + Math.cos(z * 0.025) * 12;
@@ -25,6 +26,20 @@ test('additional stream clearings keep upland trees off a watershed corridor', (
   const trees = generateForestLayout({ seed: 41041, heightAt: () => 20, count: 180, zones: [], clearings });
   assert.equal(trees.length, 180);
   assert.ok(trees.every((tree) => clearings.every((zone) => Math.hypot(tree.x - zone.x, tree.z - zone.z) >= zone.radius)));
+});
+
+test('tree sizes use the approved height classes and the exact shared foliage ramp', () => {
+  const trees = generateForestLayout({ seed: 98531, heightAt: () => 20, count: 520, zones: [] });
+  const classRanges = { ...FOREST_HEIGHT_CLASSES, palm: [6, 9] };
+  for (const tree of trees) {
+    const [minimum, maximum] = classRanges[tree.sizeClass];
+    assert.ok(tree.height >= minimum && tree.height <= maximum, `${tree.species} ${tree.sizeClass} height stays in range`);
+    assert.equal(tree.canopy, tree.y <= CANOPY_COVERAGE_HEIGHT);
+    if (tree.species === 'palm') assert.ok(tree.lean >= -0.09 && tree.lean <= 0.09);
+  }
+  assert.deepEqual([...new Set(trees.map((tree) => tree.sizeClass))].sort(), ['mid', 'palm', 'sapling', 'tall']);
+  assert.deepEqual(ART_DIRECTION_PALETTE.foliage, ['#16382a', '#1a4d34', '#295523', '#4a8a3c', '#8fbf3f']);
+  assert.equal(treeCanopyProfile('palm').color, '#4a8a3c');
 });
 
 test('the canopy advances through wet and dry foliage phases with species-specific phenology', () => {

@@ -1,10 +1,14 @@
 import * as THREE from 'three';
+import { ART_DIRECTION_PALETTE as PALETTE } from './artDirectionPalette.js';
 import { SEASONAL_TREE_SPECIES, forestSeasonForDay, treeCanopyProfile } from './forestEcology.js';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TEMP_OBJECT = new THREE.Object3D();
-const BASE_COLORS = Object.freeze({ miombo: '#765b43', acacia: '#81765e', 'wild-fig': '#6d4d37', baobab: '#a89a7c' });
+const TRUNK_BAND = '#49382c';
+const TRUNK_CREVICES = '#33271f';
+const TRUNK_HEIGHTS = Object.freeze({ miombo: 7.2, acacia: 7.8, 'wild-fig': 7.6, baobab: 5.8 });
 const CANOPY_CENTERS = Object.freeze({ miombo: 6.15, acacia: 6.7, 'wild-fig': 6.55, baobab: 5.55 });
+export const FOREST_CANOPY_LAYER_COUNTS = Object.freeze({ miombo: 3, acacia: 2, 'wild-fig': 3, baobab: 3 });
 
 function transformGeometry(source, { position = [0, 0, 0], rotation = [0, 0, 0], scale = [1, 1, 1] } = {}) {
   const geometry = source.clone();
@@ -19,16 +23,34 @@ function transformGeometry(source, { position = [0, 0, 0], rotation = [0, 0, 0],
 function combineGeometries(geometries) {
   const positions = [];
   const normals = [];
+  const colors = [];
+  const canopyLayers = [];
+  const tealTint = [];
   const indices = [];
   let offset = 0;
+  let hasColors = false;
+  let hasCanopyMetadata = false;
   for (const source of geometries) {
     const geometry = source.index ? source.toNonIndexed() : source;
     const position = geometry.getAttribute('position');
     const normal = geometry.getAttribute('normal');
+    const color = geometry.getAttribute('color');
+    const layer = geometry.getAttribute('aCanopyLayer');
+    const teal = geometry.getAttribute('aCanopyTeal');
+    hasColors ||= Boolean(color);
+    hasCanopyMetadata ||= Boolean(layer && teal);
     for (let index = 0; index < position.count; index += 1) {
       positions.push(position.getX(index), position.getY(index), position.getZ(index));
-      if (normal) normals.push(normal.getX(index), normal.getY(index), normal.getZ(index));
-      else normals.push(0, 1, 0);
+      normals.push(normal ? normal.getX(index) : 0, normal ? normal.getY(index) : 1, normal ? normal.getZ(index) : 0);
+      if (color) colors.push(color.getX(index), color.getY(index), color.getZ(index));
+      else colors.push(1, 1, 1);
+      if (layer && teal) {
+        canopyLayers.push(layer.getX(index));
+        tealTint.push(teal.getX(index));
+      } else {
+        canopyLayers.push(0);
+        tealTint.push(0);
+      }
       indices.push(offset++);
     }
     if (geometry !== source) geometry.dispose();
@@ -37,21 +59,60 @@ function combineGeometries(geometries) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  if (hasColors) geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  if (hasCanopyMetadata) {
+    geometry.setAttribute('aCanopyLayer', new THREE.Float32BufferAttribute(canopyLayers, 1));
+    geometry.setAttribute('aCanopyTeal', new THREE.Float32BufferAttribute(tealTint, 1));
+  }
   geometry.setIndex(indices);
   geometry.computeBoundingSphere();
   return geometry;
 }
 
-function createTrunkGeometry(species) {
-  const heights = { miombo: 7.2, acacia: 7.8, 'wild-fig': 7.6, baobab: 5.8 };
-  const height = heights[species] || 7.3;
+export function createForestTrunkGeometry(species) {
+  const height = TRUNK_HEIGHTS[species] || 7.2;
+  const sides = species === 'baobab' ? 10 : 8;
+  const rings = 12;
+  const baseRadius = species === 'baobab' ? 0.98 : species === 'wild-fig' ? 0.52 : species === 'acacia' ? 0.42 : 0.47;
   const topRadius = species === 'baobab' ? 0.52 : species === 'wild-fig' ? 0.24 : 0.13;
-  const bottomRadius = species === 'baobab' ? 0.98 : species === 'wild-fig' ? 0.52 : species === 'acacia' ? 0.42 : 0.47;
-  const trunk = transformGeometry(
-    new THREE.CylinderGeometry(topRadius, bottomRadius, height, species === 'baobab' ? 10 : 8, 10),
-    { position: [0, height / 2, 0] }
-  );
-  return trunk;
+  const bark = new THREE.Color(PALETTE.rock);
+  const band = new THREE.Color(TRUNK_BAND);
+  const crevice = new THREE.Color(TRUNK_CREVICES);
+  const positions = [];
+  const colors = [];
+  const indices = [];
+  for (let ring = 0; ring <= rings; ring += 1) {
+    const t = ring / rings;
+    const flare = baseRadius * 0.28 * Math.exp(-t * 14);
+    const radius = THREE.MathUtils.lerp(baseRadius * 0.78, topRadius, t) + flare;
+    const bendX = 0.035 * Math.sin(Math.PI * t);
+    const bendZ = 0.024 * Math.sin(2 * Math.PI * t);
+    for (let side = 0; side < sides; side += 1) {
+      const angle = side / sides * Math.PI * 2;
+      positions.push(bendX + Math.cos(angle) * radius, height * t, bendZ + Math.sin(angle) * radius);
+      const ringColor = ring === 0 || ring % 3 === 0 ? band : bark;
+      const color = side === 0 || side === Math.floor(sides / 2) ? crevice.clone() : ringColor.clone();
+      if (t < 0.14) color.lerp(crevice, (0.14 - t) * 0.36);
+      colors.push(color.r, color.g, color.b);
+    }
+  }
+  for (let ring = 0; ring < rings; ring += 1) {
+    for (let side = 0; side < sides; side += 1) {
+      const a = ring * sides + side;
+      const b = ring * sides + (side + 1) % sides;
+      const c = (ring + 1) * sides + side;
+      const d = (ring + 1) * sides + (side + 1) % sides;
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  geometry.computeBoundingSphere();
+  geometry.userData = { species, height, rings, radialSegments: sides, flaredBase: true, ringBands: true, darkCrevices: true };
+  return geometry;
 }
 
 function branchSegments(species) {
@@ -106,15 +167,94 @@ function canopyClusters(species) {
   ];
 }
 
-function createCanopyGeometry(species) {
+function setVertexColors(geometry, species, season) {
+  const colors = geometry.getAttribute('color');
+  const layers = geometry.getAttribute('aCanopyLayer');
+  const teal = geometry.getAttribute('aCanopyTeal');
+  const profile = new THREE.Color(treeCanopyProfile(species, season).color);
+  const ramp = PALETTE.foliage.map((entry) => new THREE.Color(entry));
+  const profileIndex = Math.max(0, PALETTE.foliage.indexOf(treeCanopyProfile(species, season).color));
+  const tealColor = new THREE.Color(PALETTE.distantFoliage);
+  const color = new THREE.Color();
+  for (let index = 0; index < colors.count; index += 1) {
+    const layer = Math.round(layers.getX(index));
+    const isTeal = teal.getX(index) > 0.5;
+    const rampIndex = Math.min(ramp.length - 1, profileIndex + (layer === 0 ? -1 : layer === 1 ? 0 : 1));
+    color.copy(ramp[rampIndex] || profile);
+    if (isTeal) color.lerp(tealColor, 0.42);
+    colors.setXYZ(index, color.r, color.g, color.b);
+  }
+  colors.needsUpdate = true;
+}
+
+export function createForestCanopyGeometry(species, layerCount = 3) {
   const sphere = new THREE.SphereGeometry(1, 10, 7);
-  const clusters = canopyClusters(species).map(({ p, s }, index) => transformGeometry(sphere, {
-    position: p,
-    scale: s,
-    rotation: [index * 0.17, index * 0.51, index * 0.11]
-  }));
+  const clusters = canopyClusters(species);
+  const geometries = [];
+  const count = THREE.MathUtils.clamp(Math.floor(layerCount) || 1, 1, 3);
+  const layerScale = [1, 0.73, 0.51];
+  const layerRise = [-0.08, 0.25, 0.53];
+  const layerRotation = [0, 0.31, -0.24];
+  for (let layer = 0; layer < count; layer += 1) {
+    const scale = layerScale[layer];
+    clusters.forEach(({ p, s }, clusterIndex) => {
+      const geometry = transformGeometry(sphere, {
+        position: [p[0] * scale, p[1] * scale + layerRise[layer], p[2] * scale],
+        scale: [s[0] * scale, s[1] * scale * (0.92 + layer * 0.035), s[2] * scale],
+        rotation: [layerRotation[layer] * 0.48, clusterIndex * 0.51 + layerRotation[layer], layerRotation[layer]]
+      });
+      const position = geometry.getAttribute('position');
+      const layerValues = new Float32Array(position.count);
+      const tealValues = new Float32Array(position.count);
+      const baseRamp = Math.min(PALETTE.foliage.length - 1, layer + (clusterIndex % 2));
+      const baseColor = new THREE.Color(PALETTE.foliage[baseRamp]);
+      const useTeal = layer === 2 && ['miombo', 'wild-fig'].includes(species) && (clusterIndex === 1 || clusterIndex === 3);
+      const colors = new Float32Array(position.count * 3);
+      for (let vertex = 0; vertex < position.count; vertex += 1) {
+        colors[vertex * 3] = baseColor.r;
+        colors[vertex * 3 + 1] = baseColor.g;
+        colors[vertex * 3 + 2] = baseColor.b;
+        layerValues[vertex] = layer;
+        tealValues[vertex] = useTeal ? 1 : 0;
+      }
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      geometry.setAttribute('aCanopyLayer', new THREE.BufferAttribute(layerValues, 1));
+      geometry.setAttribute('aCanopyTeal', new THREE.BufferAttribute(tealValues, 1));
+      geometries.push(geometry);
+    });
+  }
   sphere.dispose();
-  return combineGeometries(clusters);
+  const geometry = combineGeometries(geometries);
+  geometry.userData = { species, canopyLayers: count, shrinkingSkirts: true, tealAccents: species === 'miombo' || species === 'wild-fig' };
+  return geometry;
+}
+
+function setCanopySaplingAttribute(geometry, trees) {
+  const values = new Float32Array(trees.map((tree) => Number(tree.sizeClass === 'sapling')));
+  geometry.setAttribute('aSaplingInstance', new THREE.InstancedBufferAttribute(values, 1));
+}
+
+function createCanopyMaterial() {
+  const material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88, flatShading: true, vertexColors: true });
+  const saplingColor = new THREE.Color(PALETTE.sapling);
+  const linearSapling = saplingColor.toArray().slice(0, 3).map((value) => value.toFixed(6)).join(', ');
+  const previousCompile = material.onBeforeCompile;
+  const previousCacheKey = material.customProgramCacheKey;
+  material.onBeforeCompile = function onBeforeCompileCanopy(shader, renderer) {
+    previousCompile.call(this, shader, renderer);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aSaplingInstance;\nvarying float vCanopySapling;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvCanopySapling = aSaplingInstance;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying float vCanopySapling;')
+      .replace('#include <color_fragment>', `#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(${linearSapling}), clamp(vCanopySapling, 0.0, 1.0));`);
+  };
+  material.customProgramCacheKey = function customCanopyCacheKey() {
+    return `${previousCacheKey.call(this)}|castaway-sapling-palette-v1`;
+  };
+  material.userData.saplingColor = PALETTE.sapling;
+  material.needsUpdate = true;
+  return material;
 }
 
 function setTreeMatrix(mesh, index, tree, { elapsed = 0, canopy = false, coverage = 1 } = {}) {
@@ -124,7 +264,7 @@ function setTreeMatrix(mesh, index, tree, { elapsed = 0, canopy = false, coverag
     tree.y + (canopy ? (CANOPY_CENTERS[tree.species] || 6.3) * tree.scale : 0),
     tree.z
   );
-  TEMP_OBJECT.rotation.set(gust * 0.5, tree.yaw, -gust);
+  TEMP_OBJECT.rotation.set(gust * 0.5, tree.yaw + gust * 0.12, -gust);
   if (canopy) {
     const width = Math.sqrt(Math.max(0.04, coverage));
     TEMP_OBJECT.scale.set(tree.scale * width, tree.scale * Math.max(0.08, coverage), tree.scale * width);
@@ -135,42 +275,43 @@ function setTreeMatrix(mesh, index, tree, { elapsed = 0, canopy = false, coverag
 
 function setCanopyColors(batch, season) {
   const profile = treeCanopyProfile(batch.species, season);
-  const base = new THREE.Color(profile.color);
+  setVertexColors(batch.canopy.geometry, batch.species, season);
   batch.trees.forEach((tree, index) => {
-    const variation = ((index * 37 + Math.floor(tree.x * 11) + Math.floor(tree.z * 7)) % 9 - 4) * 0.018;
-    const color = base.clone().offsetHSL(variation * 0.16, variation * 0.12, variation);
-    batch.canopy.setColorAt(index, color);
+    const variation = ((index * 37 + Math.floor(tree.x * 11) + Math.floor(tree.z * 7)) % 9 - 4) * 0.006;
+    const brightness = 1 + variation;
+    batch.canopy.setColorAt(index, new THREE.Color().setRGB(brightness, brightness, brightness));
     setTreeMatrix(batch.canopy, index, tree, { canopy: true, coverage: profile.coverage });
   });
   if (batch.canopy.instanceColor) batch.canopy.instanceColor.needsUpdate = true;
   batch.canopy.instanceMatrix.needsUpdate = true;
 }
 
-export function createForestVisuals(scene, trees = [], { day = 1 } = {}) {
+function canopyLayerCount(species, quality) {
+  return quality === 'eco' ? 1 : FOREST_CANOPY_LAYER_COUNTS[species] || 2;
+}
+
+export function createForestVisuals(scene, trees = [], { day = 1, quality = 'balanced' } = {}) {
   const batches = [];
   for (const species of SEASONAL_TREE_SPECIES) {
     const speciesTrees = trees.filter((tree) => tree.species === species);
     if (!speciesTrees.length) continue;
-    const barkColor = BASE_COLORS[species];
     const trunk = new THREE.InstancedMesh(
-      createTrunkGeometry(species),
-      new THREE.MeshStandardMaterial({ color: barkColor, roughness: 0.95, flatShading: true }),
+      createForestTrunkGeometry(species),
+      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.96, flatShading: true, vertexColors: true }),
       speciesTrees.length
     );
     const branches = new THREE.InstancedMesh(
       combineGeometries(branchSegments(species)),
-      new THREE.MeshStandardMaterial({ color: barkColor, roughness: 0.94, flatShading: true }),
+      new THREE.MeshStandardMaterial({ color: PALETTE.rock, roughness: 0.94, flatShading: true }),
       speciesTrees.length
     );
-    const canopy = new THREE.InstancedMesh(
-      createCanopyGeometry(species),
-      new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.88, flatShading: true }),
-      speciesTrees.length
-    );
+    const canopyGeometry = createForestCanopyGeometry(species, canopyLayerCount(species, quality));
+    setCanopySaplingAttribute(canopyGeometry, speciesTrees);
+    const canopy = new THREE.InstancedMesh(canopyGeometry, createCanopyMaterial(), speciesTrees.length);
     canopy.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    trunk.name = `${species} woodland trunks`;
+    trunk.name = `${species} ring-banded trunks`;
     branches.name = `${species} branching crowns`;
-    canopy.name = `${species} seasonal foliage`;
+    canopy.name = `${species} layered seasonal foliage`;
     trunk.castShadow = true;
     branches.castShadow = true;
     canopy.castShadow = true;
@@ -188,15 +329,33 @@ export function createForestVisuals(scene, trees = [], { day = 1 } = {}) {
     branches.computeBoundingSphere();
     canopy.computeBoundingSphere();
     scene.add(trunk, branches, canopy);
-    batches.push({ species, trees: speciesTrees, trunk, branches, canopy });
+    batches.push({ species, trees: speciesTrees, trunk, branches, canopy, layerCount: canopy.geometry.userData.canopyLayers });
   }
 
-  const visuals = { batches, season: forestSeasonForDay(day) };
+  const visuals = { batches, season: forestSeasonForDay(day), quality };
   for (const batch of batches) {
     setCanopyColors(batch, visuals.season);
     batch.canopy.computeBoundingSphere();
   }
   return visuals;
+}
+
+export function setForestVisualQuality(visuals, quality = 'balanced') {
+  if (!visuals || visuals.quality === quality) return false;
+  for (const batch of visuals.batches) {
+    const count = canopyLayerCount(batch.species, quality);
+    if (count !== batch.layerCount) {
+      const previous = batch.canopy.geometry;
+      batch.canopy.geometry = createForestCanopyGeometry(batch.species, count);
+      setCanopySaplingAttribute(batch.canopy.geometry, batch.trees);
+      previous.dispose();
+      batch.layerCount = count;
+      setCanopyColors(batch, visuals.season);
+      batch.canopy.computeBoundingSphere();
+    }
+  }
+  visuals.quality = quality;
+  return true;
 }
 
 export function updateForestVisuals(visuals, elapsed, day = 1) {

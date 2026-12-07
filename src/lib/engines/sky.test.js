@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blendSkyLighting, createLightningController, LIGHTING_STATES, skyLighting, WEATHER_TRANSITION_SECONDS } from './sky.js';
+import { ART_DIRECTION_PALETTE } from './artDirectionPalette.js';
 
 test('night lighting retains a dark baseline', () => {
   const lighting = skyLighting(0, 41, -12);
@@ -8,6 +9,14 @@ test('night lighting retains a dark baseline', () => {
   assert.equal(lighting.fogColor, '#14282e');
   assert.equal(lighting.skyTop, '#111c31');
   assert.equal(lighting.phase, 'night');
+});
+
+test('gold dawn uses the approved teal, mist, and sunlit sky swatches', () => {
+  const dawn = skyLighting(6.2, 41, -12);
+  assert.equal(LIGHTING_STATES.dawn.skyTop, ART_DIRECTION_PALETTE.skyTeal);
+  assert.equal(LIGHTING_STATES.dawn.skyMiddle, ART_DIRECTION_PALETTE.ridgeMist);
+  assert.equal(LIGHTING_STATES.dawn.skyHorizon, ART_DIRECTION_PALETTE.skyGold);
+  assert.equal(dawn.skyHorizon, ART_DIRECTION_PALETTE.skyGold);
 });
 
 test('pre-sunrise twilight lifts the ambient floor and blends toward the dawn palette', () => {
@@ -41,6 +50,8 @@ test('daytime keeps its full key-light contribution and neutral grade', () => {
   assert.ok(lighting.ambient > 1.1);
   assert.ok(lighting.sunIntensity > 2.5);
   assert.ok(lighting.saturation >= 1);
+  assert.equal(LIGHTING_STATES.day.skyTop, ART_DIRECTION_PALETTE.skyTeal);
+  assert.equal(LIGHTING_STATES.day.skyMiddle, ART_DIRECTION_PALETTE.ridgeMist);
 });
 
 test('squall and storm states deepen haze and cool/desaturate the daylight grade', () => {

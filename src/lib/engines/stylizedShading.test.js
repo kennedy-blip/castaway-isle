@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { cloneStylizedMaterial, installStylizedShading, installStylizedShadingOnObject } from './stylizedShading.js';
+import { cloneStylizedMaterial, installStylizedShading, installStylizedShadingOnObject, STYLIZED_RIM_COLOR } from './stylizedShading.js';
 
 function makeStandardMaterial() {
   return {
@@ -35,6 +35,8 @@ test('stylized shading adds light-banded rim light and height-aware fog to stand
   assert.match(shader.vertexShader, /modelMatrix \* castawayWorldPosition/);
   assert.match(shader.fragmentShader, /castawayBand/);
   assert.match(shader.fragmentShader, /castawayRim/);
+  assert.equal(STYLIZED_RIM_COLOR, '#ecbf0b');
+  assert.match(shader.fragmentShader, /0\.8388, 0\.5210, 0\.00335/, 'gold rim color stays in the stylized shader hook');
   assert.match(shader.fragmentShader, /uniform float uCastawayHighlight/);
   assert.equal(shader.uniforms.uCastawayHighlight, material.userData.castawayHighlightUniform);
   assert.match(shader.fragmentShader, /castawayHeightFalloff/);

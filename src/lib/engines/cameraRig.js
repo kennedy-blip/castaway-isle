@@ -5,6 +5,12 @@ const CAMERA_COLLISION_RAYS = Object.freeze([
   [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]
 ]);
 
+/** Keep a carried third-person pitch from aiming the first-person camera into terrain. */
+export function clampFirstPersonEntryPitch(pitch) {
+  const value = Number(pitch);
+  return THREE.MathUtils.clamp(Number.isFinite(value) ? value : 0, -0.12, 0.35);
+}
+
 export function terrainSafeCameraPosition(target, desired, heightAt, { clearance = 0.55, sampleSpacing = 1.25, pullback = 0.5 } = {}) {
   const dx = desired.x - target.x;
   const dy = desired.y - target.y;
