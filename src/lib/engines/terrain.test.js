@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createTerrain, createTerrainGeometry, terrainSurfaceHeightAt } from './terrain.js';
+import { ART_DIRECTION_PALETTE } from './artDirectionPalette.js';
+import { createTerrain, createTerrainGeometry, terrainColorFor, terrainSurfaceHeightAt, TERRAIN_PALETTE } from './terrain.js';
 import { islandHeightAt } from './noise.js';
 
 test('terrain detail maps are tiled, color-managed and paired with normal and roughness maps', (t) => {
@@ -49,6 +50,28 @@ test('procedural terrain geometry is deterministic for a fixed seed', (t) => {
   assert.deepEqual(Array.from(first.attributes.position.array), Array.from(second.attributes.position.array));
   assert.deepEqual(Array.from(first.attributes.color.array), Array.from(second.attributes.color.array));
   assert.ok(first.attributes.normal.count > 1000);
+});
+
+test('terrain uses the authored height, rock, lichen, and distant-ridge palette ramps', () => {
+  assert.equal(TERRAIN_PALETTE.sand, '#d79c63');
+  assert.equal(TERRAIN_PALETTE.beach, '#a67c59');
+  assert.deepEqual(TERRAIN_PALETTE.mountain, ['#2f5c33', '#6c8f66', '#98a686']);
+  assert.equal(TERRAIN_PALETTE.ridgeMist, '#8fae8e');
+  assert.equal(TERRAIN_PALETTE.distantSky, '#3e7974');
+  assert.equal(ART_DIRECTION_PALETTE.rock, '#5d4637');
+
+  const steep = terrainColorFor(120, 70, 45, 0.73, 41041);
+  assert.equal(steep.getHexString(), '5d4637', 'slopes steeper than 0.72 resolve to the specified rock');
+  const upperShelf = terrainColorFor(120, 70, 45, 0.02, 41041);
+  const exposedSlope = terrainColorFor(120, 70, 45, 0.4, 41041);
+  const lichenColor = new THREE.Color(TERRAIN_PALETTE.mountain[2]);
+  const colorDistance = (a, b) => Math.hypot(a.r - b.r, a.g - b.g, a.b - b.b);
+  assert.ok(colorDistance(upperShelf, lichenColor) < colorDistance(exposedSlope, lichenColor), 'high upward-facing shelves receive lichen caps');
+
+  const nearRidge = terrainColorFor(28, 16, 45, 0.18, 41041);
+  const farRidge = terrainColorFor(380, 70, 45, 0.18, 41041);
+  const ridgeMist = new THREE.Color(TERRAIN_PALETTE.ridgeMist);
+  assert.ok(colorDistance(farRidge, ridgeMist) < colorDistance(nearRidge, ridgeMist), 'distant ridges blend into the authored mist tone');
 });
 
 test('terrain height sampling follows the rendered triangle surface exactly', (t) => {

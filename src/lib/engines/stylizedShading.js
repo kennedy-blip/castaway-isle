@@ -1,3 +1,6 @@
+import { ART_DIRECTION_PALETTE as PALETTE } from './artDirectionPalette.js';
+
+export const STYLIZED_RIM_COLOR = PALETTE.stylizedRim;
 const WORLD_HEIGHT_VARYING = `varying float vCastawayWorldY;`;
 const HIGHLIGHT_UNIFORM = `uniform float uCastawayHighlight;`;
 
@@ -27,7 +30,8 @@ const TOON_RIM_FRAGMENT = `
     castawayLight = max(dot(normalize(normal), normalize(directionalLights[0].direction)), 0.0);
   #endif
   castawayRim *= mix(smoothstep(0.02, 0.35, castawayLight), 1.0, smoothstep(0.001, 0.12, uCastawayHighlight));
-  outgoingLight += vec3(0.20, 0.76, 0.64) * castawayRim * (0.20 + uCastawayHighlight * 0.9);
+  // Linear-space #ecbf0b: the gold edge is supplied only by this stylized rim hook.
+  outgoingLight += vec3(0.8388, 0.5210, 0.00335) * castawayRim * (0.20 + uCastawayHighlight * 0.9);
 `;
 
 const HEIGHT_FOG_FRAGMENT = `

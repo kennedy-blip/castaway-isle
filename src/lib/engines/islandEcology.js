@@ -309,12 +309,12 @@ export function createHabitatPopulation({
       const perched = index % 3 !== 0;
       push(makeAnimal(random, 'songbird', {
         x: tree.x,
-        y: tree.y + 8.1 * tree.scale,
+        y: tree.y + (tree.height || 8.1 * tree.scale) * 0.88,
         z: tree.z,
         treeIndex,
         targetTreeIndex,
         targetX: target.x,
-        targetY: target.y + 8.1 * target.scale,
+        targetY: target.y + (target.height || 8.1 * target.scale) * 0.88,
         targetZ: target.z,
         mode: perched ? 'perched' : 'flying',
         timer: 2 + random() * 8,
@@ -626,7 +626,7 @@ function stepBirds(animals, population, dt) {
         const target = population.perches[targetIndex];
         bird.targetTreeIndex = targetIndex;
         bird.targetX = target.x;
-        bird.targetY = target.y + 8.1 * target.scale;
+        bird.targetY = target.y + (target.height || 8.1 * target.scale) * 0.88;
         bird.targetZ = target.z;
         bird.mode = 'flying';
         bird.timer = 7;
@@ -640,7 +640,7 @@ function stepBirds(animals, population, dt) {
       const tree = population.perches[bird.targetTreeIndex];
       if (tree) {
         bird.x = tree.x;
-        bird.y = tree.y + 8.1 * tree.scale;
+        bird.y = tree.y + (tree.height || 8.1 * tree.scale) * 0.88;
         bird.z = tree.z;
         bird.treeIndex = bird.targetTreeIndex;
       }

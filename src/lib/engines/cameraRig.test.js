@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { firstPersonCameraPose, geometrySafeCameraPosition, keepCameraAboveGround, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose } from './cameraRig.js';
+import { clampFirstPersonEntryPitch, firstPersonCameraPose, geometrySafeCameraPosition, keepCameraAboveGround, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose } from './cameraRig.js';
 
 test('terrain-safe camera keeps the requested position over clear ground', () => {
   const target = { x: 0, y: 2, z: 0 };
@@ -78,6 +78,13 @@ test('terrain-safe first-person pose recovers stale on-foot heights without lift
 
   const swimmer = terrainSafeFirstPersonCameraPose({ x: 0, y: -3, z: 0, swimming: true }, 0, 0, heightAt);
   assert.equal(swimmer.target.y, -3 + 1.57, 'underwater movement remains terrain-independent');
+});
+
+test('first-person entry clamps pitch carried from an extreme third-person camera angle', () => {
+  assert.equal(clampFirstPersonEntryPitch(-0.58), -0.12);
+  assert.equal(clampFirstPersonEntryPitch(0.34), 0.34);
+  assert.equal(clampFirstPersonEntryPitch(0.6), 0.35);
+  assert.equal(clampFirstPersonEntryPitch(Number.NaN), 0);
 });
 
 test('first-person camera pose keeps eye height, yaw, pitch and terrain clearance consistent', () => {

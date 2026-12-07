@@ -1,29 +1,76 @@
 import * as THREE from 'three';
+import { ART_DIRECTION_PALETTE as PALETTE } from './artDirectionPalette.js';
 import { islandBiomeAt, islandHeightAt, fbm } from './noise.js';
 
-const palette = {
-  wet: new THREE.Color('#53655a'),
-  sand: new THREE.Color('#d8bd86'),
-  beach: new THREE.Color('#bea779'),
-  jungle: new THREE.Color('#32604b'),
-  grass: new THREE.Color('#688654'),
-  cliff: new THREE.Color('#777b70'),
-  rock: new THREE.Color('#555d5a'),
-  volcanic: new THREE.Color('#333d3b')
+export const TERRAIN_PALETTE = Object.freeze({
+  wet: '#53655a',
+  sand: PALETTE.sand[0],
+  beach: PALETTE.sand[1],
+  grassShade: PALETTE.grass[0],
+  grass: PALETTE.grass[1],
+  rock: PALETTE.rock,
+  mountain: PALETTE.mountain,
+  ridgeMist: PALETTE.ridgeMist,
+  distantSky: PALETTE.skyTeal,
+  volcanic: '#333d3b'
+});
+
+const smoothstep = (low, high, value) => {
+  const t = THREE.MathUtils.clamp((value - low) / (high - low), 0, 1);
+  return t * t * (3 - 2 * t);
 };
 
-function colorFor(x, z, height, slope, seed) {
-  const grit = (fbm(x * 0.09, z * 0.09, 2, seed + 500) + 1) * 0.035;
+const terrainColors = Object.freeze({
+  wet: new THREE.Color(TERRAIN_PALETTE.wet),
+  sand: new THREE.Color(TERRAIN_PALETTE.sand),
+  beach: new THREE.Color(TERRAIN_PALETTE.beach),
+  grassShade: new THREE.Color(TERRAIN_PALETTE.grassShade),
+  grass: new THREE.Color(TERRAIN_PALETTE.grass),
+  rock: new THREE.Color(TERRAIN_PALETTE.rock),
+  mountainLow: new THREE.Color(TERRAIN_PALETTE.mountain[0]),
+  mountainMid: new THREE.Color(TERRAIN_PALETTE.mountain[1]),
+  mountainHigh: new THREE.Color(TERRAIN_PALETTE.mountain[2]),
+  ridgeMist: new THREE.Color(TERRAIN_PALETTE.ridgeMist),
+  distantSky: new THREE.Color(TERRAIN_PALETTE.distantSky),
+  volcanic: new THREE.Color(TERRAIN_PALETTE.volcanic)
+});
+
+/** Deterministic height/slope color ramps for lowland vegetation, exposed rock and distant ridges. */
+export function terrainColorFor(x, z, height, slope, seed = 41) {
+  if (slope > 0.72) return terrainColors.rock.clone();
+  const h = Number(height) || 0;
   let color;
-  if (height < 0.65) color = palette.wet;
-  else if (height < 3.5) color = palette.sand;
-  else if (height < 7) color = palette.beach;
-  else if (height > 54) color = palette.volcanic;
-  else if (slope > 0.72 || height > 34) color = palette.cliff;
-  else if (height > 22) color = palette.grass;
-  else color = palette.jungle;
-  const variation = 0.92 + grit + (fbm(x * 0.037, z * 0.037, 3, seed + 90) + 1) * 0.045;
-  return color.clone().multiplyScalar(variation);
+  if (h < 0.65) color = terrainColors.wet.clone();
+  else if (h < 3.5) color = terrainColors.sand.clone();
+  else if (h < 7) color = terrainColors.beach.clone();
+  else if (h < 20) {
+    const vegetationMix = smoothstep(7, 20, h) * 0.54;
+    color = terrainColors.grassShade.clone().lerp(terrainColors.grass, vegetationMix);
+  } else if (h < 30) {
+    color = terrainColors.grass.clone().lerp(terrainColors.mountainLow, smoothstep(20, 30, h));
+  } else if (h < 40) {
+    color = terrainColors.mountainLow.clone().lerp(terrainColors.mountainMid, smoothstep(30, 40, h));
+  } else if (h < 51) {
+    color = terrainColors.mountainMid.clone().lerp(terrainColors.mountainHigh, smoothstep(40, 51, h));
+  } else {
+    color = terrainColors.mountainHigh.clone().lerp(terrainColors.volcanic, smoothstep(51, 58, h));
+  }
+
+  // Pale lichen settles on high, upward-facing shelves, leaving steep rock exposed.
+  const lichenNoise = (fbm(x * 0.026, z * 0.026, 2, seed + 303) + 1) * 0.5;
+  const lichen = smoothstep(30, 42, h) * (1 - smoothstep(0.13, 0.34, slope)) * smoothstep(0.3, 0.72, lichenNoise) * 0.72;
+  color.lerp(terrainColors.mountainHigh, lichen);
+
+  // Far ridgelines recede toward ridge mist and then the island's teal sky hue.
+  const distance = Math.hypot(x, z);
+  const distanceBlend = smoothstep(145, 395, distance) * smoothstep(22, 48, h);
+  color.lerp(terrainColors.ridgeMist, distanceBlend * 0.48);
+  color.lerp(terrainColors.distantSky, distanceBlend * 0.075);
+
+  const grit = (fbm(x * 0.09, z * 0.09, 2, seed + 500) + 1) * 0.035;
+  const variation = 0.94 + grit + (fbm(x * 0.037, z * 0.037, 3, seed + 90) + 1) * 0.035;
+  if (slope > 0.48) color.lerp(terrainColors.rock, smoothstep(0.48, 0.72, slope) * 0.68);
+  return color.multiplyScalar(variation);
 }
 
 function latticeValue(x, y, seed) {
@@ -148,7 +195,7 @@ export function createTerrainGeometry(seed = 41, segments = 256, extent = 820) {
   const normal = geometry.attributes.normal;
   for (let i = 0; i < position.count; i += 1) {
     const slope = 1 - Math.max(0, normal.getY(i));
-    const c = colorFor(position.getX(i), position.getZ(i), heights[i], slope, seed);
+    const c = terrainColorFor(position.getX(i), position.getZ(i), heights[i], slope, seed);
     colors[i * 3] = c.r;
     colors[i * 3 + 1] = c.g;
     colors[i * 3 + 2] = c.b;
@@ -205,7 +252,7 @@ export function flattenTerrainPads(geometry, pads, { flatRadius = 3.2, blendRadi
   const normal = geometry.attributes.normal;
   const seed = Number.isFinite(geometry.userData?.seed) ? geometry.userData.seed : 41;
   for (let index = 0; index < position.count; index += 1) {
-    const surfaceColor = colorFor(position.getX(index), position.getZ(index), position.getY(index), 1 - Math.max(0, normal.getY(index)), seed);
+    const surfaceColor = terrainColorFor(position.getX(index), position.getZ(index), position.getY(index), 1 - Math.max(0, normal.getY(index)), seed);
     color.setXYZ(index, surfaceColor.r, surfaceColor.g, surfaceColor.b);
   }
   color.needsUpdate = true;
