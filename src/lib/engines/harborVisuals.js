@@ -105,7 +105,7 @@ function createDockVisual(scene, dock, heightAt) {
   return { group, dock, buoy, sign };
 }
 
-export function createRowboatVisual(scene, boat, { name = 'island rowboat' } = {}) {
+export function createRowboatVisual(scene, boat, { name = 'island rowboat', pennantColor = '#f2a33a' } = {}) {
   const group = new THREE.Group();
   group.name = name;
   const hullMaterial = new THREE.MeshStandardMaterial({ color: '#6f4c34', roughness: 0.93, side: THREE.DoubleSide });
@@ -149,6 +149,21 @@ export function createRowboatVisual(scene, boat, { name = 'island rowboat' } = {
   bowKnot.name = 'bow rope cleat';
   bowKnot.position.set(0, 0.54, -2.18);
   group.add(bowKnot);
+
+  const mast = addMesh(group, new THREE.CylinderGeometry(0.035, 0.055, 1.65, 6), darkWood, [0, 1.25, 0.72]);
+  mast.name = 'high-visibility harbor pennant mast';
+  const pennantShape = new THREE.Shape();
+  pennantShape.moveTo(0, 0.24);
+  pennantShape.lineTo(0.74, 0);
+  pennantShape.lineTo(0, -0.24);
+  pennantShape.closePath();
+  const pennant = new THREE.Mesh(new THREE.ShapeGeometry(pennantShape), new THREE.MeshBasicMaterial({
+    color: pennantColor, side: THREE.DoubleSide, toneMapped: false
+  }));
+  pennant.name = 'high-visibility harbor pennant';
+  pennant.position.set(0.035, 1.95, 0.72);
+  pennant.castShadow = false;
+  group.add(pennant);
   scene.add(group);
   const visual = { group, oars, boat };
   updateRowboatVisual(visual, boat, 0);
@@ -181,10 +196,10 @@ export function createHarborVisuals(scene, heightAt, {
 } = {}) {
   const dockVisuals = docks.map((dock) => createDockVisual(scene, dock, heightAt));
   const playerSkiff = playerBoat
-    ? createRowboatVisual(scene, playerBoat, { name: 'loaner shoreline rowboat' })
+    ? createRowboatVisual(scene, playerBoat, { name: 'loaner shoreline rowboat', pennantColor: '#f2a33a' })
     : null;
   const ferrySkiff = ferryBoat
-    ? createRowboatVisual(scene, ferryBoat, { name: 'permanent harbor ferry · two-oarsman skiff' })
+    ? createRowboatVisual(scene, ferryBoat, { name: 'permanent harbor ferry · two-oarsman skiff', pennantColor: '#43dfc1' })
     : null;
 
   function update({ playerState = playerBoat, ferryState = ferryBoat, elapsed = 0 } = {}) {

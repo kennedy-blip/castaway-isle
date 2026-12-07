@@ -4,6 +4,8 @@ const TAU = Math.PI * 2;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
 // Seed 41041's south-shore harbor and satellite-islet landing, joined by a protected lee-side route.
+export const HARBOR_PLAYER_START = Object.freeze({ x: 0, z: 238.5, heading: 0 });
+
 export const HARBOR_DOCKS = Object.freeze([
   Object.freeze({
     id: 'south-shoal-harbor', name: 'South Shoal Harbor',

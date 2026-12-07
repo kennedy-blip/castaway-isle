@@ -25,7 +25,7 @@ import { isDistanceLodActive } from './lod.js';
 import { createWebGLRenderer } from './webglBackend.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { createRowboatState, stepRowboat } from './rowboatPhysics.js';
-import { advanceHarborFerryService, createHarborFerryService, getHarborDock, harborSecondsUntilDock, harborServiceStatus, nearestHarborDock } from './harborFerry.js';
+import { advanceHarborFerryService, createHarborFerryService, getHarborDock, HARBOR_PLAYER_START, harborSecondsUntilDock, harborServiceStatus, nearestHarborDock } from './harborFerry.js';
 import { createHarborVisuals } from './harborVisuals.js';
 import { getHumanFacingYaw, HUMAN_TURN_RATE, playerMoveSpeed, selectHumanMotion, turnHumanYaw } from './humanMotion.js';
 import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
@@ -893,10 +893,21 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const savedClock = Number.isFinite(savedState.clock) ? savedState.clock : 6.1;
   let islandDay = Math.max(1, savedState.day || 1);
   let lastTrackedDay = islandDay;
+  const savedPlayerX = Number.isFinite(savedPlayer.x) ? savedPlayer.x : HARBOR_PLAYER_START.x;
+  const savedPlayerZ = Number.isFinite(savedPlayer.z) ? savedPlayer.z : HARBOR_PLAYER_START.z;
+  const savedHeading = ((Number(savedPlayer.heading) || 0) % 360 + 360) % 360;
+  const legacyHarborSpawn = Math.hypot(savedPlayerX, savedPlayerZ - 235) < 0.75
+    && (savedHeading < 1 || savedHeading > 359)
+    && !savedPlayer.swimming && !savedPlayer.diving
+    && !savedState.raft?.aboard && !savedState.rowboat?.aboard && !savedState.ferry?.playerAboard;
+  const startX = legacyHarborSpawn ? HARBOR_PLAYER_START.x : savedPlayerX;
+  const startZ = legacyHarborSpawn ? HARBOR_PLAYER_START.z : savedPlayerZ;
   let player = {
-    x: Number.isFinite(savedPlayer.x) ? savedPlayer.x : 0,
-    y: Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1) ? savedPlayer.y : terrainHeight(0, 235),
-    z: Number.isFinite(savedPlayer.z) && (savedPlayer.z !== 235 || islandDay > 1) ? savedPlayer.z : 235,
+    x: startX,
+    y: !legacyHarborSpawn && Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1)
+      ? savedPlayer.y
+      : terrainHeight(startX, startZ),
+    z: startZ,
     vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
     grounded: savedPlayer.grounded !== false, coyoteTime: 0, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
     firstPerson: get(settings).firstPerson, stepPhase: 0, oxygen: savedPlayer.oxygen ?? 45,
