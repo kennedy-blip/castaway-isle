@@ -3,6 +3,7 @@ import { gameState, initialGameState } from '../stores/game.js';
 import { migrateMysteryProgress, normalizeMysteryJournal } from '../engines/mystery.js';
 import { reconcileRetentionProgress } from '../engines/retention.js';
 import { companionOrDefault } from '../engines/companionAI.js';
+import { HARBOR_PLAYER_START } from '../engines/harborFerry.js';
 import { flushPendingRetentionEvents, recordRetentionEvent } from '../engines/retentionRuntime.js';
 import { mergeAccessibleSettings, settings } from '../stores/settings.js';
 import { theme } from '../stores/theme.js';
@@ -31,6 +32,20 @@ function queueCloudBackup() {
   });
 }
 
+function migrateLegacyHarborSpawn(game) {
+  const player = game?.player;
+  if (!player || game.raft?.aboard || game.rowboat?.aboard || game.ferry?.playerAboard) return game;
+  const x = Number.isFinite(player.x) ? player.x : 0;
+  const z = Number.isFinite(player.z) ? player.z : 235;
+  const heading = ((Number(player.heading) || 0) % 360 + 360) % 360;
+  const untouchedStart = Math.hypot(x, z - 235) < 0.75 && (heading < 1 || heading > 359);
+  if (!untouchedStart || player.swimming || player.diving) return game;
+  return {
+    ...game,
+    player: { ...player, ...HARBOR_PLAYER_START, y: 0, grounded: true, swimming: false, diving: false }
+  };
+}
+
 export async function restoreGame() {
   await openDatabase();
   const [profile, world] = await Promise.all([getRecord('castaway_profile', 'main'), getRecord('island_worlds', 'primary')]);
@@ -43,7 +58,7 @@ export async function restoreGame() {
   }
   if (world?.game) gameState.set({
     ...structuredClone(initialGameState),
-    ...reconcileRetentionProgress(migrateMysteryProgress(world.game)),
+    ...migrateLegacyHarborSpawn(reconcileRetentionProgress(migrateMysteryProgress(world.game))),
     companion: companionOrDefault(world.game.companion),
     gameReady: false
   });

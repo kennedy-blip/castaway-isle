@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { createRowboatState } from './rowboatPhysics.js';
-import { createHarborFerryService } from './harborFerry.js';
+import { createHarborFerryService, HARBOR_PLAYER_START } from './harborFerry.js';
 import { createHarborVisuals } from './harborVisuals.js';
 
 function disposeScene(scene) {
@@ -37,4 +37,35 @@ test('the harbor builds two timber piers, a player skiff, and a permanent ferry 
   assert.deepEqual(visuals.ferryBoat.group.position.toArray(), [-15, 0.7, 30]);
   assert.ok(Math.abs(visuals.playerBoat.group.rotation.y + Math.PI / 2) < 1e-9, 'the skiff bow follows the rowing heading');
   assert.ok(visuals.playerBoat.oars.some((oar) => Math.abs(oar.rotation.y) > 0.05), 'oars visibly cycle while the skiff moves');
+});
+
+test('bright locator pennants keep both moored boats in view from the harbor approach', (t) => {
+  const scene = new THREE.Scene();
+  t.after(() => disposeScene(scene));
+  const playerBoat = createRowboatState({ x: 4.2, y: -0.72, z: 241, moored: true });
+  const service = createHarborFerryService({ heightAt: () => 0.8 });
+  service.boat.y = 0.01;
+  const visuals = createHarborVisuals(scene, () => 0.8, { playerBoat, ferryBoat: service.boat });
+  const playerY = 0.814;
+  const pitch = -0.13;
+  const camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.1, 1800);
+  camera.position.set(
+    HARBOR_PLAYER_START.x - Math.sin(HARBOR_PLAYER_START.heading * Math.PI / 180) * Math.cos(pitch) * 7.7,
+    playerY + 2.1 + Math.sin(pitch) * 7.7,
+    HARBOR_PLAYER_START.z + Math.cos(HARBOR_PLAYER_START.heading * Math.PI / 180) * Math.cos(pitch) * 7.7
+  );
+  camera.lookAt(HARBOR_PLAYER_START.x, playerY + 1.28, HARBOR_PLAYER_START.z);
+  camera.updateMatrixWorld(true);
+  camera.updateProjectionMatrix();
+  scene.updateMatrixWorld(true);
+
+  const pennants = [visuals.ferryBoat, visuals.playerBoat].map((boat) => {
+    const pennant = boat.group.getObjectByName('high-visibility harbor pennant');
+    assert.ok(pennant, `${boat.group.name} has a locator pennant`);
+    return pennant.getWorldPosition(new THREE.Vector3()).project(camera);
+  });
+  for (const position of pennants) {
+    assert.ok(position.x > -1 && position.x < 1 && position.y > -1 && position.y < 1,
+      'both pennants project inside the opening 16:9 camera view');
+  }
 });

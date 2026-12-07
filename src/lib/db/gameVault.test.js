@@ -5,6 +5,7 @@ import { saveCurrentState, restoreGame } from './gameVault.js';
 import { getRecord, putRecord } from './idb.js';
 import { gameState, initialGameState } from '../stores/game.js';
 import { settings } from '../stores/settings.js';
+import { HARBOR_PLAYER_START } from '../engines/harborFerry.js';
 
 test('audio, accessibility settings, and the selected companion persist through the profile vault', async () => {
   const initialSettings = get(settings);
@@ -62,6 +63,35 @@ test('audio, accessibility settings, and the selected companion persist through 
     for (const [key, value] of Object.entries(accessibilitySettings)) {
       assert.deepEqual(restored[key], value, `restored ${key}`);
     }
+  } finally {
+    settings.set(initialSettings);
+    gameState.set(initialGame);
+  }
+});
+
+test('legacy untouched harbor starts move onto the lower pier approach where the boats are visible', async () => {
+  const initialSettings = get(settings);
+  const initialGame = get(gameState);
+  try {
+    const legacy = structuredClone(initialGameState);
+    legacy.day = 2;
+    legacy.player = { ...legacy.player, x: 0, y: 5.95, z: 235, heading: 0 };
+    await putRecord('island_worlds', { slot: 'primary', game: legacy, updatedAt: Date.now() });
+    await restoreGame();
+    const player = get(gameState).player;
+    assert.deepEqual(
+      { x: player.x, y: player.y, z: player.z, heading: player.heading },
+      { x: HARBOR_PLAYER_START.x, y: 0, z: HARBOR_PLAYER_START.z, heading: HARBOR_PLAYER_START.heading }
+    );
+
+    const progressed = { ...legacy, day: 2, player: { ...legacy.player, x: 16, z: 210, heading: 90 } };
+    await putRecord('island_worlds', { slot: 'primary', game: progressed, updatedAt: Date.now() });
+    await restoreGame();
+    assert.deepEqual(
+      { x: get(gameState).player.x, z: get(gameState).player.z, heading: get(gameState).player.heading },
+      { x: 16, z: 210, heading: 90 },
+      'progressed saves retain their position and heading'
+    );
   } finally {
     settings.set(initialSettings);
     gameState.set(initialGame);

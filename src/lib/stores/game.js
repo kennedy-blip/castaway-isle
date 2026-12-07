@@ -2,6 +2,7 @@ import { writable } from 'svelte/store';
 import { DEFAULT_MYSTERY_JOURNAL } from '../engines/mystery.js';
 import { createRetentionState } from '../engines/retention.js';
 import { DEFAULT_COMPANION } from '../engines/companionAI.js';
+import { HARBOR_PLAYER_START } from '../engines/harborFerry.js';
 
 export const gameController = writable(null);
 export const performanceState = writable({ fps: 0, frameTime: 0, frameTimePeak: 0, drawCalls: 0, triangles: 0, instancedMeshes: 0, batchedInstances: 0, availableResources: 0, visibleSettlers: 0, gpuGeometries: 0, gpuTextures: 0, gpuPrograms: 0, heap: null, quality: 'balanced' });
@@ -14,7 +15,7 @@ const initialState = {
   wildlifeAlert: false,
   preset: 'castaway',
   tide: 0.15,
-  player: { x: 0, y: 0, z: 235, heading: 0, swimming: false, grounded: true, bodyTemp: 36.8, oxygen: 45 },
+  player: { ...HARBOR_PLAYER_START, y: 0, swimming: false, grounded: true, bodyTemp: 36.8, oxygen: 45 },
   vitals: { health: 100, food: 84, water: 91, energy: 88 },
   depletedResources: [],
   inventory: {
