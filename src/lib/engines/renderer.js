@@ -24,6 +24,9 @@ import { createInstancedResourceBatches, setInstancedResourceColor, setInstanced
 import { isDistanceLodActive } from './lod.js';
 import { createWebGLRenderer } from './webglBackend.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
+import { createRowboatState, stepRowboat } from './rowboatPhysics.js';
+import { advanceHarborFerryService, createHarborFerryService, getHarborDock, harborSecondsUntilDock, harborServiceStatus, nearestHarborDock } from './harborFerry.js';
+import { createHarborVisuals } from './harborVisuals.js';
 import { getHumanFacingYaw, HUMAN_TURN_RATE, playerMoveSpeed, selectHumanMotion, turnHumanYaw } from './humanMotion.js';
 import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
 import { createFeedbackSystem } from './feedbackSystem.js';
@@ -822,6 +825,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   let characterAnimator = null;
   let characterReady = false;
   let settlerActors = [];
+  let ferryActors = [];
+  let harborService;
+  let harborVisuals;
   const gltfAssets = createGltfAssetLoader(renderer);
   let activeGesture = null;
   let hostPaused = false;
@@ -853,8 +859,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     animatedActor.visible = !player.firstPerson;
     actor.visible = false;
     settlerActors = createSettlerActors(scene, rig, clips, settlerSimulation.settlers);
-    for (const settlerActor of settlerActors) installStylizedShadingOnObject(settlerActor.group);
-    console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips ·', settlerActors.length, 'island settlers');
+    ferryActors = createSettlerActors(scene, rig, clips, [...harborService.crew, ...harborService.passengers]);
+    for (const settlerActor of [...settlerActors, ...ferryActors]) installStylizedShadingOnObject(settlerActor.group);
+    console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips ·', settlerActors.length, 'island settlers ·', ferryActors.length, 'harbor visitors');
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
   });
@@ -933,6 +940,49 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       player.yaw = raftRuntime.yaw - Math.PI; player.grounded = false; player.swimming = false;
     }
   }
+  const savedRowboat = savedState.rowboat || {};
+  const rowboatX = Number.isFinite(savedRowboat.x) ? savedRowboat.x : 4.2;
+  const rowboatZ = Number.isFinite(savedRowboat.z) ? savedRowboat.z : 241;
+  const rowboatSurface = sampleOceanSurface(rowboatX, rowboatZ, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+  let rowboatRuntime = createRowboatState({
+    x: rowboatX,
+    y: Number.isFinite(savedRowboat.y) && savedRowboat.y !== 0 ? savedRowboat.y : rowboatSurface.height + 0.12,
+    z: rowboatZ,
+    yaw: Number.isFinite(savedRowboat.heading) ? savedRowboat.heading * Math.PI / 180 : 0,
+    vx: 0,
+    vz: 0,
+    moored: savedRowboat.moored ?? !savedRowboat.aboard,
+    aboard: Boolean(savedRowboat.aboard && !savedState.raft?.aboard)
+  });
+  let rowboatAboard = Boolean(rowboatRuntime.aboard);
+  let playerOnFerry = false;
+  let playerFerryDestinationId = null;
+  let playerFerryArrivalTarget = 0;
+  if (rowboatAboard) {
+    player.x = rowboatRuntime.x; player.y = rowboatRuntime.y + 0.52; player.z = rowboatRuntime.z;
+    player.yaw = rowboatRuntime.yaw; player.grounded = false; player.swimming = false;
+  }
+  harborService = createHarborFerryService({
+    heightAt: terrainHeight,
+    startDockId: savedState.ferry?.currentDockId,
+    surfaceAt: (x, z) => sampleOceanSurface(x, z, player.elapsed, { weather: weatherType, seaLevel: currentTide }).height
+  });
+  if (savedState.ferry?.playerAboard) {
+    rowboatAboard = false;
+    rowboatRuntime = { ...rowboatRuntime, aboard: false };
+    const safeDock = getHarborDock(harborService.currentDockId);
+    player.x = safeDock.land.x;
+    player.y = terrainHeight(safeDock.land.x, safeDock.land.z) + 0.035;
+    player.z = safeDock.land.z;
+    player.vx = 0;
+    player.vz = 0;
+    player.grounded = true;
+    player.swimming = false;
+  }
+  harborVisuals = createHarborVisuals(scene, terrainHeight, {
+    playerBoat: rowboatRuntime,
+    ferryBoat: harborService.boat
+  });
   let fireGroup = null;
   if (savedState.fire?.lit && Number.isFinite(savedState.fire.x) && Number.isFinite(savedState.fire.z)) {
     fireGroup = createFireVisual();
@@ -1035,6 +1085,182 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     return selected ? { gate: selected, distance } : null;
   }
 
+  function findRowboatLanding() {
+    const radii = [1.5, 2.5, 3.5, 4.5, 5.7, 7.2, 9.2, 12];
+    for (const radius of radii) {
+      let selected = null;
+      let selectedScore = Infinity;
+      for (let index = 0; index < 20; index += 1) {
+        const angle = index / 20 * TAU;
+        const x = rowboatRuntime.x + Math.cos(angle) * radius;
+        const z = rowboatRuntime.z + Math.sin(angle) * radius;
+        const y = terrainHeight(x, z);
+        if (!Number.isFinite(y) || y <= currentTide + 0.55 || y > currentTide + 10 || isInsideFreshwaterPond(x, z, 0.8)) continue;
+        const slope = Math.max(
+          Math.abs(terrainHeight(x + 1, z) - y), Math.abs(terrainHeight(x - 1, z) - y),
+          Math.abs(terrainHeight(x, z + 1) - y), Math.abs(terrainHeight(x, z - 1) - y)
+        );
+        if (!Number.isFinite(slope) || slope > 2.4) continue;
+        const score = radius + slope * 0.28;
+        if (score < selectedScore) {
+          selected = { x, y, z };
+          selectedScore = score;
+        }
+      }
+      if (selected) return selected;
+    }
+    return null;
+  }
+
+  function boardRowboat() {
+    const state = get(gameState);
+    if (rowboatAboard) return { ok: true };
+    if (state.raft?.aboard || playerOnFerry) {
+      gameState.notify('Leave your current vessel before boarding the rowboat.', 'warning');
+      return { ok: false };
+    }
+    const distance = Math.hypot(rowboatRuntime.x - player.x, rowboatRuntime.z - player.z);
+    if (distance > 10.2) {
+      gameState.notify('Move to the loaner skiff at South Shoal or the satellite-islet landing.', 'warning');
+      return { ok: false };
+    }
+    rowboatAboard = true;
+    rowboatRuntime = { ...rowboatRuntime, aboard: true, moored: false };
+    player.x = rowboatRuntime.x;
+    player.y = rowboatRuntime.y + 0.52;
+    player.z = rowboatRuntime.z;
+    player.yaw = rowboatRuntime.yaw;
+    player.vx = rowboatRuntime.vx;
+    player.vz = rowboatRuntime.vz;
+    player.swimming = false;
+    player.diving = false;
+    player.grounded = false;
+    player.coyoteTime = 0;
+    gameState.patch({ rowboat: { ...get(gameState).rowboat, x: rowboatRuntime.x, y: rowboatRuntime.y, z: rowboatRuntime.z, heading: rowboatRuntime.yaw * 180 / Math.PI, speed: rowboatRuntime.speed, aboard: true, moored: false } });
+    dispatchFeedback('raft-board', { hitStop: false, shake: false });
+    gameState.notify('Aboard the loaner skiff. Hold W/S to row, steer with A/D, and press E near dry shore to step out.', 'success');
+    return { ok: true };
+  }
+
+  function disembarkRowboat() {
+    if (!rowboatAboard) return { ok: false };
+    const landing = findRowboatLanding();
+    if (!landing) {
+      gameState.notify('Keep rowing toward dry shoreline before stepping out.', 'info');
+      return { ok: false };
+    }
+    rowboatAboard = false;
+    const nearbyDock = nearestHarborDock(rowboatRuntime.x, rowboatRuntime.z, 4.2, 'water');
+    rowboatRuntime = {
+      ...rowboatRuntime,
+      aboard: false,
+      moored: Boolean(nearbyDock),
+      ...(nearbyDock ? { vx: 0, vz: 0, speed: 0 } : {})
+    };
+    player.x = landing.x;
+    player.y = landing.y + 0.035;
+    player.z = landing.z;
+    player.vx = 0;
+    player.vz = 0;
+    player.vy = 0;
+    player.swimming = false;
+    player.diving = false;
+    player.grounded = true;
+    player.coyoteTime = COYOTE_TIME_SECONDS;
+    gameState.patch({ rowboat: { ...get(gameState).rowboat, x: rowboatRuntime.x, y: rowboatRuntime.y, z: rowboatRuntime.z, speed: rowboatRuntime.speed, heading: rowboatRuntime.yaw * 180 / Math.PI, aboard: false, moored: rowboatRuntime.moored } });
+    dispatchFeedback('landing', { intensity: 0.7 });
+    gameState.notify('You stepped onto dry ground. The loaner skiff stays at the shoreline.', 'success');
+    return { ok: true, landing };
+  }
+
+  function boardFerry() {
+    const state = get(gameState);
+    if (playerOnFerry) return { ok: true };
+    if (state.raft?.aboard || rowboatAboard) {
+      gameState.notify('Leave your current vessel before boarding the ferry.', 'warning');
+      return { ok: false };
+    }
+    const harbor = nearestHarborDock(player.x, player.z, 5.2, 'land');
+    if (!harbor) {
+      gameState.notify('Walk to either marked harbor landing to catch the scheduled ferry.', 'warning');
+      return { ok: false };
+    }
+    if (harborService.status !== 'docked' || harborService.currentDockId !== harbor.dock.id) {
+      const eta = Math.ceil(harborSecondsUntilDock(harborService, harbor.dock.id));
+      gameState.notify(`The ferry is away from ${harbor.dock.name}. Its next arrival is about ${Math.floor(eta / 60)}m ${String(eta % 60).padStart(2, '0')}s.`, 'info');
+      return { ok: false };
+    }
+    playerOnFerry = true;
+    playerFerryDestinationId = harborService.toDockId;
+    playerFerryArrivalTarget = harborService.arrivals + 1;
+    player.x = harborService.boat.x;
+    player.y = harborService.boat.y + 0.52;
+    player.z = harborService.boat.z;
+    player.yaw = harborService.boat.yaw;
+    player.vx = 0;
+    player.vz = 0;
+    player.swimming = false;
+    player.diving = false;
+    player.grounded = false;
+    player.coyoteTime = 0;
+    dispatchFeedback('raft-board', { hitStop: false, shake: false });
+    const destination = getHarborDock(playerFerryDestinationId)?.name || 'the other landing';
+    gameState.notify(`Aboard the scheduled ferry to ${destination}. It will depart when boarding is complete.`, 'success');
+    return { ok: true, destination: playerFerryDestinationId };
+  }
+
+  function disembarkFerry({ automatic = false } = {}) {
+    if (!playerOnFerry || harborService.status !== 'docked') {
+      if (!automatic) gameState.notify('Stay seated until the ferry ties up at the landing.', 'info');
+      return { ok: false };
+    }
+    const dock = getHarborDock(harborService.currentDockId);
+    if (!dock) return { ok: false };
+    playerOnFerry = false;
+    playerFerryDestinationId = null;
+    playerFerryArrivalTarget = 0;
+    player.x = dock.land.x;
+    player.y = terrainHeight(dock.land.x, dock.land.z) + 0.035;
+    player.z = dock.land.z;
+    player.vx = 0;
+    player.vz = 0;
+    player.vy = 0;
+    player.swimming = false;
+    player.diving = false;
+    player.grounded = true;
+    player.coyoteTime = COYOTE_TIME_SECONDS;
+    if (!automatic) dispatchFeedback('landing', { intensity: 0.7 });
+    gameState.notify(`The ferry reached ${dock.name}. You step onto the landing.`, 'success');
+    return { ok: true, dockId: dock.id };
+  }
+
+  function stepLoanerRowboat(dt, { stroke = 0, steer = 0, occupied = rowboatAboard } = {}) {
+    const previous = rowboatRuntime;
+    const water = sampleOceanSurface(previous.x, previous.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+    const next = stepRowboat(previous, dt, {
+      stroke: occupied ? stroke : 0,
+      steer: occupied ? steer : 0,
+      current: currentAt(previous.x, previous.z, player.simClock),
+      surfaceY: water.height,
+      moored: !occupied && previous.moored
+    });
+    next.x = clamp(next.x, -WORLD_HALF, WORLD_HALF);
+    next.z = clamp(next.z, -WORLD_HALF, WORLD_HALF);
+    const nextWater = sampleOceanSurface(next.x, next.z, player.elapsed, { weather: weatherType, seaLevel: currentTide });
+    const ground = terrainHeight(next.x, next.z);
+    const traveled = Math.hypot(next.x - previous.x, next.z - previous.z);
+    if (traveled > 1e-8 && ground >= nextWater.height - 0.48) {
+      next.x = previous.x;
+      next.z = previous.z;
+      next.vx *= 0.18;
+      next.vz *= 0.18;
+      next.speed = Math.hypot(next.vx, next.vz);
+    }
+    next.aboard = Boolean(occupied);
+    rowboatRuntime = next;
+    return rowboatRuntime;
+  }
+
   function releaseCompanionVisual() {
     if (petVisual) {
       scene.remove(petVisual);
@@ -1094,7 +1320,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
 
   function updateCompanion(dt) {
     if (!companionRuntime || !selectedCompanionSpecies) return;
-    const aboard = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    const aboardRaft = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    const aboard = aboardRaft || rowboatAboard || playerOnFerry;
     companionRuntime = stepCompanion(companionRuntime, player, {
       dt,
       species: selectedCompanionSpecies,
@@ -1102,7 +1329,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       heightAt: terrainHeight,
       seaLevel: currentTide,
       supported: aboard,
-      supportY: aboard ? raftRuntime.y + 0.13 : 0,
+      supportY: aboardRaft ? raftRuntime.y + 0.13 : rowboatAboard ? rowboatRuntime.y + 0.34 : playerOnFerry ? harborService.boat.y + 0.34 : 0,
       obstacles: worldObstacles,
       radius: selectedCompanionSpecies === 'cat' ? 0.26 : 0.32,
       worldHalf: WORLD_HALF
@@ -1143,6 +1370,25 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     }
   }
 
+  function updateFerryActors(dt) {
+    for (const actor of ferryActors) {
+      const person = actor.state;
+      const distance = Math.hypot(person.x - player.x, person.z - player.z);
+      actor.group.position.set(person.x, person.y, person.z);
+      actor.group.visible = isDistanceLodActive(actor.group.visible, distance, 148, 164);
+      const castsShadow = actor.group.visible && isDistanceLodActive(actor.shadowEnabled, distance, 54, 68);
+      setSettlerShadow(actor, castsShadow);
+      if (actor.activityMarker) actor.activityMarker.visible = actor.group.visible && Boolean(person.activity) && !person.moving && distance < 34;
+      if (!actor.group.visible) continue;
+      actor.visualYaw = smoothAngle(actor.visualYaw ?? actor.group.rotation.y, Math.PI - person.heading, 1 - Math.exp(-dt * 7));
+      actor.group.rotation.y = actor.visualYaw;
+      if (actor.badge) actor.badge.visible = distance < 24;
+      const walking = person.moving && !person.onboard && !['rowing', 'ferrying'].includes(person.activity);
+      actor.animator.transition({ clip: walking ? 'Walking_A' : 'Idle', timeScale: 0.84, loop: true }, 0.3);
+      actor.animator.update(dt);
+    }
+  }
+
   function toggleClanGate(gate) {
     const opened = setClanGateOpen(gate, !gate.opened);
     gameState.notify(`${gate.clan.name} gate ${opened ? 'opened' : 'closed'}.`, 'success');
@@ -1168,7 +1414,29 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (nearbyGate && !player.swimming) {
       action = { label: nearbyGate.gate.opened ? 'Close gate' : 'Open gate', icon: '⌑', kind: 'gate', enabled: true };
     }
-    setHighlightedResource(!player.swimming && !shouldTalk && !nearbyGate && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
+    const rowboatDistance = Math.hypot(rowboatRuntime.x - player.x, rowboatRuntime.z - player.z);
+    const rowboatLanding = rowboatAboard ? findRowboatLanding() : null;
+    const harbor = nearestHarborDock(player.x, player.z, 5.2, 'land');
+    let harborAction = false;
+    if (playerOnFerry) {
+      const destination = getHarborDock(playerFerryDestinationId)?.name || 'the next landing';
+      const docked = harborService.status === 'docked';
+      action = { label: docked ? 'Step off the ferry' : `Ferry to ${destination}`, icon: '↔', kind: 'ferry', enabled: docked };
+      harborAction = true;
+    } else if (rowboatAboard) {
+      action = { label: rowboatLanding ? 'Step ashore' : 'Row toward shore', icon: '⌁', kind: 'rowboat', enabled: Boolean(rowboatLanding) };
+    } else if (harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) {
+      const destination = getHarborDock(harborService.toDockId)?.name || 'the other landing';
+      action = { label: `Board ferry to ${destination}`, icon: '↔', kind: 'ferry', enabled: true };
+      harborAction = true;
+    } else if (rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) {
+      action = { label: 'Board the rowboat', icon: '⌁', kind: 'rowboat', enabled: true };
+    } else if (harbor) {
+      const eta = Math.ceil(harborSecondsUntilDock(harborService, harbor.dock.id));
+      action = { label: `Wait for ferry · ${Math.floor(eta / 60)}:${String(eta % 60).padStart(2, '0')}`, icon: '↔', kind: 'ferry', enabled: true };
+      harborAction = true;
+    }
+    setHighlightedResource(!player.swimming && !shouldTalk && !nearbyGate && !harborAction && !rowboatAboard && rowboatDistance >= 10.2 && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
     gameState.update((state) => ({ ...state, activeAction: action }));
   }
 
@@ -1204,7 +1472,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   function interact() {
     const voyage = get(gameState).raft;
     if (voyage?.aboard) return disembarkRaft();
+    if (playerOnFerry) return disembarkFerry();
+    if (rowboatAboard) return disembarkRowboat();
     if (voyage?.launched && Math.hypot(voyage.x - player.x, voyage.z - player.z) < 7.5) return boardRaft();
+    const harbor = nearestHarborDock(player.x, player.z, 5.2, 'land');
+    if (harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) return boardFerry();
+    const rowboatDistance = Math.hypot(rowboatRuntime.x - player.x, rowboatRuntime.z - player.z);
+    if (rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) return boardRowboat();
+    if (harbor) return boardFerry();
     const nearbyGate = nearestGate(4.2);
     if (nearbyGate && !player.swimming) { toggleClanGate(nearbyGate.gate); return; }
     const near = nearestResource();
@@ -1619,6 +1894,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const controller = {
     interact, use: useItem, craft, build: buildStructure,
     lightFire, feedFire, blow: blowEmbers, autoExplore, setPreset, launchRaft, rigRaft, boardRaft, disembarkRaft,
+    boardRowboat, disembarkRowboat, boardFerry, disembarkFerry,
     setSailTrim, setRudder, starFix, plotCourse, signal: raiseSignal, signalMirror: aimSignalMirror, sendMorse,
     setCompanion: chooseCompanion, setCompanionMode: changeCompanionMode,
     setTouchStick: input.setTouchStick, setLookDelta: input.setLookDelta, setAction: input.setAction,
@@ -1664,15 +1940,37 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       const state = get(gameState);
       if (state.signal?.active || state.fire?.lit || (state.inventory.signalBundle || 0) > 0) attemptSignal('scheduled-pass');
     }
+    advanceHarborFerryService(harborService, dt, {
+      heightAt: terrainHeight,
+      surfaceAt: (x, z) => sampleOceanSurface(x, z, player.elapsed, { weather: weatherType, seaLevel: currentTide }).height
+    });
+    if (playerOnFerry) {
+      if (harborService.arrivals >= playerFerryArrivalTarget && harborService.currentDockId === playerFerryDestinationId) {
+        disembarkFerry({ automatic: true });
+      } else {
+        const forwardX = Math.sin(harborService.boat.yaw);
+        const forwardZ = -Math.cos(harborService.boat.yaw);
+        player.x = harborService.boat.x - forwardX * 0.86;
+        player.y = harborService.boat.y + 0.54;
+        player.z = harborService.boat.z - forwardZ * 0.86;
+        player.yaw = harborService.boat.yaw;
+        player.swimming = false;
+        player.diving = false;
+        player.grounded = false;
+      }
+    }
     const controls = input.snapshot();
     const look = input.consumeLook();
     player.yaw -= look.x;
     player.pitch = clamp(player.pitch - look.y, -0.58, 0.34);
     const moving = Math.hypot(controls.moveX, controls.moveY) > 0.05;
-    const aboard = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    const aboardRaft = Boolean(raftRuntime && get(gameState).raft?.aboard);
+    const aboardRowboat = rowboatAboard;
+    const aboardFerry = playerOnFerry;
+    const aboard = aboardRaft || aboardRowboat || aboardFerry;
     let facingDirectionX = player.vx;
     let facingDirectionZ = player.vz;
-    if (aboard) {
+    if (aboardRaft) {
       if (Math.abs(controls.moveX) > 0.12) raftRuntime.rudder = controls.moveX;
       const beforeX = raftRuntime.x;
       const beforeZ = raftRuntime.z;
@@ -1697,11 +1995,43 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         recordRetentionEvent('ending', { ending: 'voyage' });
         gameState.notify('Harbor lights. You made the open-water crossing.', 'success');
       }
+    } else if (aboardRowboat) {
+      stepLoanerRowboat(dt, { stroke: controls.moveY, steer: controls.moveX, occupied: true });
+      player.x = rowboatRuntime.x;
+      player.y = rowboatRuntime.y + 0.52;
+      player.z = rowboatRuntime.z;
+      player.yaw = rowboatRuntime.yaw;
+      player.vx = rowboatRuntime.vx;
+      player.vz = rowboatRuntime.vz;
+      player.swimming = false;
+      player.diving = false;
+      player.grounded = false;
+      player.coyoteTime = 0;
+      player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
+      facingDirectionX = Math.sin(rowboatRuntime.yaw);
+      facingDirectionZ = -Math.cos(rowboatRuntime.yaw);
+    } else if (aboardFerry) {
+      const forwardX = Math.sin(harborService.boat.yaw);
+      const forwardZ = -Math.cos(harborService.boat.yaw);
+      player.x = harborService.boat.x - forwardX * 0.86;
+      player.y = harborService.boat.y + 0.54;
+      player.z = harborService.boat.z - forwardZ * 0.86;
+      player.yaw = harborService.boat.yaw;
+      player.vx = harborService.boat.vx;
+      player.vz = harborService.boat.vz;
+      player.swimming = false;
+      player.diving = false;
+      player.grounded = false;
+      player.coyoteTime = 0;
+      player.oxygen = Math.min(45, player.oxygen + dt * 2.4);
+      facingDirectionX = Math.sin(harborService.boat.yaw);
+      facingDirectionZ = -Math.cos(harborService.boat.yaw);
     } else {
       if (raftRuntime) {
         raftRuntime = stepRaft(raftRuntime, dt, { time: player.elapsed, wind: { x: 0, z: 0 }, weather: weatherType, current: { x: 0, z: 0 }, seaLevel: currentTide, sailArea: 0, trim: raftRuntime.sailTrim, rudder: 0 });
         if (raftVisual) { raftVisual.position.set(raftRuntime.x, raftRuntime.y, raftRuntime.z); raftVisual.rotation.set(raftRuntime.roll, raftRuntime.yaw, raftRuntime.pitch, 'YXZ'); }
       }
+      stepLoanerRowboat(dt, { occupied: false });
       const forwardX = Math.sin(player.yaw);
       const forwardZ = -Math.cos(player.yaw);
       const rightX = Math.cos(player.yaw);
@@ -1777,6 +2107,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       }
     }
     updateSettlers(dt);
+    updateFerryActors(dt);
+    harborVisuals.update({ playerState: rowboatRuntime, ferryState: harborService.boat, elapsed: player.elapsed });
     updateCompanion(dt);
     wildlife.update(dt, player.elapsed, player, Boolean(get(settings).peacefulWildlife));
     const facingYaw = getHumanFacingYaw(facingDirectionX, facingDirectionZ, moving && !aboard ? 0.05 : 0.12);
@@ -1820,8 +2152,8 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       let died = false;
       gameState.update((state) => {
         const preset = state.preset || 'castaway';
-        const activity = controls.sprint && moving ? 'sprint' : player.swimming ? 'swim' : moving ? 'walk' : 'rest';
-        const vitals = advanceVitals(state.vitals, elapsed, { activity, preset, sprintFraction: controls.sprint ? 1 : 0, temperature: weatherType === 'storm' || weatherType === 'squall' ? 24 : 29 });
+        const activity = aboard ? 'rest' : controls.sprint && moving ? 'sprint' : player.swimming ? 'swim' : moving ? 'walk' : 'rest';
+        const vitals = advanceVitals(state.vitals, elapsed, { activity, preset, sprintFraction: aboard ? 0 : controls.sprint ? 1 : 0, temperature: weatherType === 'storm' || weatherType === 'squall' ? 24 : 29 });
         const fire = state.fire || { lit: false };
         const bodyTemp = preset === 'hardcore' ? updateBodyTemperature(player.bodyTemp, { airTemp: weatherType === 'storm' ? 18 : 26, wind: weatherForcing(weatherType).wind, wet: player.swimming, metabolicWatts: activity === 'sprint' ? 260 : activity === 'rest' ? 90 : 160, fireHeat: fire.lit ? 42 : 0, shelterHeat: fire.sheltered && fire.lit ? 17 : 0, dt: elapsed }) : 36.8;
         player.bodyTemp = bodyTemp;
@@ -1853,6 +2185,26 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       if (raftRuntime) {
         gameState.patch({ raft: { ...get(gameState).raft, x: raftRuntime.x, y: raftRuntime.y, z: raftRuntime.z, speed: raftRuntime.speed, distance: raftTravelDistance, heading: ((raftRuntime.yaw - Math.PI) * 180 / Math.PI % 360 + 360) % 360, hull: raftRuntime.hull, aboard: Boolean(raftRuntime.aboard), sailTrim: raftRuntime.sailTrim } });
       }
+      const currentGameState = get(gameState);
+      const nearbyHarbor = nearestHarborDock(player.x, player.z, Infinity, 'land');
+      gameState.patch({
+        rowboat: {
+          ...currentGameState.rowboat,
+          x: rowboatRuntime.x,
+          y: rowboatRuntime.y,
+          z: rowboatRuntime.z,
+          speed: rowboatRuntime.speed,
+          heading: ((rowboatRuntime.yaw * 180 / Math.PI) % 360 + 360) % 360,
+          aboard: rowboatAboard,
+          moored: rowboatRuntime.moored
+        },
+        ferry: {
+          ...harborServiceStatus(harborService),
+          secondsToLocalDock: nearbyHarbor ? harborSecondsUntilDock(harborService, nearbyHarbor.dock.id) : null,
+          playerAboard: playerOnFerry,
+          playerDestinationId: playerFerryDestinationId
+        }
+      });
       discoverNearby();
       updateActionHint();
     }
@@ -2064,7 +2416,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         instancedMeshes,
         batchedInstances,
         availableResources: resources.reduce((total, node) => total + Number(node.userData.available), 0),
-        visibleSettlers: settlerActors.reduce((total, actor) => total + Number(actor.group.visible), 0),
+        visibleSettlers: [...settlerActors, ...ferryActors].reduce((total, actor) => total + Number(actor.group.visible), 0),
         gpuGeometries: renderer.info.memory.geometries,
         gpuTextures: renderer.info.memory.textures,
         gpuPrograms: renderer.info.programs?.length ?? 0,
@@ -2090,7 +2442,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     setGameController(null);
     gameState.patch({ gameReady: false });
     characterAnimator?.dispose();
-    for (const actor of settlerActors) actor.animator?.dispose();
+    for (const actor of [...settlerActors, ...ferryActors]) actor.animator?.dispose();
     gltfAssets.dispose();
     postFx.dispose();
     disposeSceneResources(scene);

@@ -116,6 +116,62 @@ function createFlowers(scene, patches) {
   return { flowers, stems, blooms };
 }
 
+function createEndemicPlantVisuals(scene, plants) {
+  if (!plants?.length) return null;
+  const leafMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.94, flatShading: true });
+  const stemMaterial = new THREE.MeshStandardMaterial({ color: '#718454', roughness: 0.94 });
+  const bloomMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, flatShading: true });
+  const leaves = makeInstanced(scene, 'rare endemic plants · habitat-restricted rosettes', new THREE.ConeGeometry(0.18, 0.8, 5), leafMaterial, plants.length * 5);
+  const stems = makeInstanced(scene, 'rare endemic plants · flowering stems', new THREE.CylinderGeometry(0.035, 0.05, 1, 5), stemMaterial, plants.length);
+  const bloomCount = plants.reduce((total, plant) => total + (plant.form === 'salt-aster' ? 3 : 1), 0);
+  const blooms = makeInstanced(scene, 'rare endemic plants · orchid and aster blooms', new THREE.IcosahedronGeometry(0.15, 1), bloomMaterial, bloomCount);
+  const dummy = new THREE.Object3D();
+  const leafColors = [];
+  const bloomColors = [];
+  let bloomIndex = 0;
+
+  plants.forEach((plant, index) => {
+    const aloe = plant.form === 'cushion';
+    const orchid = plant.form === 'orchid';
+    const stemHeight = orchid ? 0.88 : plant.form === 'salt-aster' ? 0.26 : 0.01;
+    dummy.position.set(plant.x, plant.y + stemHeight / 2, plant.z);
+    dummy.rotation.set(0, plant.phase, 0);
+    dummy.scale.set(orchid ? 0.78 : plant.form === 'salt-aster' ? 0.6 : 0.02, stemHeight, 0.78);
+    dummy.updateMatrix();
+    stems.setMatrixAt(index, dummy.matrix);
+
+    for (let leaf = 0; leaf < 5; leaf += 1) {
+      const angle = leaf / 5 * TAU + plant.phase;
+      const reach = (aloe ? 0.33 : orchid ? 0.21 : 0.28) * plant.scale;
+      dummy.position.set(plant.x + Math.cos(angle) * reach * 0.55, plant.y + 0.17 * plant.scale, plant.z + Math.sin(angle) * reach * 0.55);
+      dummy.rotation.set(0, angle, aloe ? 0.82 : 0.62);
+      dummy.scale.set(plant.scale * (aloe ? 0.46 : 0.34), plant.scale * (aloe ? 0.72 : 0.48), plant.scale * 0.76);
+      dummy.updateMatrix();
+      leaves.setMatrixAt(index * 5 + leaf, dummy.matrix);
+      leafColors.push(aloe ? '#6f8753' : plant.form === 'salt-aster' ? '#758d56' : '#597d58');
+    }
+
+    const flowerCount = plant.form === 'salt-aster' ? 3 : 1;
+    for (let flower = 0; flower < flowerCount; flower += 1) {
+      const angle = flower / flowerCount * TAU + plant.phase;
+      const spread = plant.form === 'salt-aster' ? 0.22 * plant.scale : 0;
+      const flowerHeight = plant.form === 'orchid' ? 0.87 : plant.form === 'salt-aster' ? 0.32 : 0.38;
+      dummy.position.set(plant.x + Math.cos(angle) * spread, plant.y + flowerHeight * plant.scale, plant.z + Math.sin(angle) * spread);
+      dummy.rotation.set(0, angle, 0);
+      dummy.scale.setScalar((plant.form === 'salt-aster' ? 0.62 : 0.9) * plant.scale);
+      dummy.updateMatrix();
+      blooms.setMatrixAt(bloomIndex, dummy.matrix);
+      bloomColors.push(plant.color);
+      bloomIndex += 1;
+    }
+  });
+
+  colorInstances(leaves, leafColors);
+  colorInstances(blooms, bloomColors);
+  markUpdated(leaves, stems, blooms);
+  return { plants, leaves, stems, blooms };
+}
+
 function createAvianBatches(scene, animals) {
   const birds = animals.filter((animal) => ['songbird', 'duck', 'chicken'].includes(animal.species));
   if (!birds.length) return null;
@@ -146,7 +202,7 @@ function createButterflyBatches(scene, animals) {
 }
 
 function createGeckoBatches(scene, animals) {
-  const geckos = animals.filter((animal) => animal.species === 'gecko');
+  const geckos = animals.filter((animal) => ['gecko', 'islet-skink'].includes(animal.species));
   if (!geckos.length) return null;
   const material = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9, flatShading: true });
   const bodies = makeInstanced(scene, 'sun-basking island geckos', SPHERE, material, geckos.length);
@@ -154,8 +210,22 @@ function createGeckoBatches(scene, animals) {
   const tails = makeInstanced(scene, 'gecko tails', new THREE.ConeGeometry(0.62, 1, 6), material, geckos.length);
   colorInstances(bodies, geckos.map((animal) => animal.bodyColor));
   colorInstances(heads, geckos.map((animal) => animal.bodyColor));
-  colorInstances(tails, geckos.map((animal) => animal.bodyColor));
+  colorInstances(tails, geckos.map((animal) => animal.species === 'islet-skink' ? '#4d88c4' : animal.bodyColor));
   return { geckos, bodies, heads, tails };
+}
+
+function createSnailBatches(scene, animals) {
+  const snails = animals.filter((animal) => animal.species === 'tree-snail');
+  if (!snails.length) return null;
+  const bodyMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.91, flatShading: true });
+  const shellMaterial = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.78, flatShading: true });
+  const bodies = makeInstanced(scene, 'Veilwater endemic canopy snails', new THREE.SphereGeometry(1, 8, 6), bodyMaterial, snails.length);
+  const shells = makeInstanced(scene, 'Veilwater canopy-snail shells', new THREE.SphereGeometry(1, 9, 7), shellMaterial, snails.length);
+  const shellCoils = makeInstanced(scene, 'Veilwater canopy-snail shell ridges', new THREE.TorusGeometry(0.42, 0.035, 5, 11), shellMaterial, snails.length);
+  colorInstances(bodies, snails.map((animal) => animal.bodyColor));
+  colorInstances(shells, snails.map((animal) => animal.shellColor));
+  colorInstances(shellCoils, snails.map((animal) => animal.shellColor).map((color) => new THREE.Color(color).offsetHSL(0, -0.08, -0.08)));
+  return { snails, bodies, shells, shellCoils };
 }
 
 function createFishBatches(scene, animals) {
@@ -268,6 +338,24 @@ function updateGeckos(batches, time, player, writer) {
   markUpdated(bodies, heads, tails);
 }
 
+function updateSnails(batches, time, player, writer) {
+  if (!batches) return;
+  const { snails, bodies, shells, shellCoils } = batches;
+  const w = writer;
+  snails.forEach((animal, index) => {
+    const visible = distanceToPlayer(animal, player) < animal.activeRadius;
+    const scale = visible ? animal.size : 0.0001;
+    w.parent.position.set(animal.x, animal.y + Math.sin(time * 1.2 + animal.phase) * 0.008, animal.z);
+    w.parent.rotation.set(0, animal.yaw, Math.sin(time * 0.8 + animal.phase) * 0.018);
+    w.parent.scale.setScalar(scale);
+    w.parent.updateMatrix();
+    placePart(bodies, index, w.parent.matrix, w.part, w.matrix, [0, 0, 0], [0.55, 0.26, 0.72]);
+    placePart(shells, index, w.parent.matrix, w.part, w.matrix, [0, 0.2, -0.02], [0.45, 0.5, 0.43]);
+    placePart(shellCoils, index, w.parent.matrix, w.part, w.matrix, [0, 0.22, 0.33], [0.3, 0.3, 0.3], [Math.PI / 2, 0, 0]);
+  });
+  markUpdated(bodies, shells, shellCoils);
+}
+
 function updateFish(batches, time, player, writer) {
   if (!batches) return;
   const { fish, bodies, tails } = batches;
@@ -332,17 +420,19 @@ export function createWildlifeVisuals(scene, { seed = 41041, heightAt, trees = [
   const flowers = createFlowerPatches({ seed, heightAt: groundHeight, ponds });
   const flowerVisuals = createFlowers(scene, flowers);
   const population = createHabitatPopulation({ seed, heightAt: groundHeight, trees, ponds, flowerPatches: flowers });
+  const endemicPlantVisuals = createEndemicPlantVisuals(scene, population.plants);
   const batches = {
     avian: createAvianBatches(scene, population.animals),
     butterflies: createButterflyBatches(scene, population.animals),
     geckos: createGeckoBatches(scene, population.animals),
+    snails: createSnailBatches(scene, population.animals),
     fish: createFishBatches(scene, population.animals),
     boars: createBoarBatches(scene, population.animals),
     crabs: createCrabBatches(scene, population.animals)
   };
   const writers = {
     avian: createMatrixWriter(), butterflies: createMatrixWriter(), geckos: createMatrixWriter(),
-    fish: createMatrixWriter(), boars: createMatrixWriter(), crabs: createMatrixWriter()
+    snails: createMatrixWriter(), fish: createMatrixWriter(), boars: createMatrixWriter(), crabs: createMatrixWriter()
   };
 
   function update(dt, time, player, peaceful = false) {
@@ -356,6 +446,7 @@ export function createWildlifeVisuals(scene, { seed = 41041, heightAt, trees = [
     updateAvianBatches(batches.avian, time, player, writers.avian);
     updateButterflies(batches.butterflies, time, player, writers.butterflies);
     updateGeckos(batches.geckos, time, player, writers.geckos);
+    updateSnails(batches.snails, time, player, writers.snails);
     updateFish(batches.fish, time, player, writers.fish);
     updateBoars(batches.boars, time, player, writers.boars);
     updateCrabs(batches.crabs, time, player, writers.crabs);
@@ -366,5 +457,5 @@ export function createWildlifeVisuals(scene, { seed = 41041, heightAt, trees = [
   }
 
   update(0, 0, null, false);
-  return { population, flowers: flowerVisuals, ponds: pondVisuals, update };
+  return { population, flowers: flowerVisuals, endemicPlants: endemicPlantVisuals, ponds: pondVisuals, update };
 }

@@ -31,12 +31,18 @@ export const CLAN_WORKSITES = Object.freeze([
   Object.freeze({ id: 'tideglass-wayfinder', clanId: 'tideglass', activity: 'wayfinding', title: 'Reef chart', visual: 'wayfinder', x: 0, z: 204 }),
   Object.freeze({ id: 'tideglass-net', clanId: 'tideglass', activity: 'fishing', title: 'Tide net', visual: 'fishery', x: -8, z: 221 }),
   Object.freeze({ id: 'tideglass-shells', clanId: 'tideglass', activity: 'gathering', title: 'Shell craft', visual: 'shellcraft', x: 8, z: 218 }),
+  Object.freeze({ id: 'tideglass-net-mending', clanId: 'tideglass', activity: 'net mending', title: 'Net mending bench', visual: 'fishery', x: -12, z: 214 }),
+  Object.freeze({ id: 'tideglass-seed-beds', clanId: 'tideglass', activity: 'seedling care', title: 'Coastal seed beds', visual: 'garden', x: 13, z: 196 }),
   Object.freeze({ id: 'rainwood-spring', clanId: 'rainwood', activity: 'water tending', title: 'Spring catchment', visual: 'spring', x: -89, z: -125 }),
   Object.freeze({ id: 'rainwood-garden', clanId: 'rainwood', activity: 'farming', title: 'Terraced garden', visual: 'garden', x: -90, z: -118 }),
   Object.freeze({ id: 'rainwood-herbs', clanId: 'rainwood', activity: 'gathering', title: 'Herb beds', visual: 'herbs', x: -81, z: -124 }),
+  Object.freeze({ id: 'rainwood-reed-traps', clanId: 'rainwood', activity: 'stream trapping', title: 'Reed fish traps', visual: 'fishery', x: -58, z: -107 }),
+  Object.freeze({ id: 'rainwood-seed-store', clanId: 'rainwood', activity: 'seed keeping', title: 'Seed stores', visual: 'herbs', x: -88, z: -96 }),
   Object.freeze({ id: 'ashwake-watch', clanId: 'ashwake', activity: 'hunting', title: 'Hunt watch', visual: 'hunt', x: -190, z: -108 }),
   Object.freeze({ id: 'ashwake-flint', clanId: 'ashwake', activity: 'gathering', title: 'Flint bench', visual: 'flint', x: -196, z: -101 }),
-  Object.freeze({ id: 'ashwake-coop', clanId: 'ashwake', activity: 'poultry keeping', title: 'Chicken coop', visual: 'coop', x: -184, z: -110 })
+  Object.freeze({ id: 'ashwake-coop', clanId: 'ashwake', activity: 'poultry keeping', title: 'Chicken coop', visual: 'coop', x: -184, z: -110 }),
+  Object.freeze({ id: 'ashwake-charcoal', clanId: 'ashwake', activity: 'charcoal keeping', title: 'Emberwood rack', visual: 'flint', x: -174, z: -101 }),
+  Object.freeze({ id: 'ashwake-forest-edge', clanId: 'ashwake', activity: 'game stewardship', title: 'Forest-edge fodder', visual: 'coop', x: -201, z: -101 })
 ]);
 
 export const ISLAND_SETTLERS = Object.freeze([
@@ -59,6 +65,18 @@ export const ISLAND_SETTLERS = Object.freeze([
     greeting: 'Every shell keeps a different tide-song. Listen before you trade it away.'
   }),
   Object.freeze({
+    id: 'amina-tideglass', name: 'Amina', clanId: 'tideglass', householdId: 'tideglass-household-2', familyRole: 'net-mender', title: 'Net mender', elder: false, worksiteId: 'tideglass-net-mending',
+    offset: Object.freeze([-8, 9]), speed: 0.7, wearsHat: false, wearsCape: true, carriesStaff: false,
+    bodyTint: '#a8cfc3', legTint: '#657b70', capeTint: '#6eaa9a', hatTint: '#c9a777',
+    greeting: 'A torn net wastes more than a catch. I mend each knot before the next tide.'
+  }),
+  Object.freeze({
+    id: 'suli-tideglass', name: 'Suli', clanId: 'tideglass', householdId: 'tideglass-household-3', familyRole: 'shore-seedkeeper', title: 'Coastal seed keeper', elder: false, worksiteId: 'tideglass-seed-beds',
+    offset: Object.freeze([8, -9]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
+    bodyTint: '#c8b77f', legTint: '#756b51', capeTint: '#74ad9d', hatTint: '#d2b36f',
+    greeting: 'The salt asters hold the sand together. Leave their seed heads for the next rains.'
+  }),
+  Object.freeze({
     id: 'nuru-rainwood', name: 'Mzee Nuru', clanId: 'rainwood', householdId: 'rainwood-household-1', familyRole: 'elder', title: 'Elder rainkeeper', elder: true, worksiteId: 'rainwood-spring',
     offset: Object.freeze([-4, 2]), speed: 0.52, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#b4c6a0', legTint: '#75866b', capeTint: '#c5c39a', hatTint: '#c2b88e',
@@ -77,6 +95,18 @@ export const ISLAND_SETTLERS = Object.freeze([
     greeting: 'The bitter-leaf tea is for fever. The sweet one is only for company.'
   }),
   Object.freeze({
+    id: 'neema-rainwood', name: 'Neema', clanId: 'rainwood', householdId: 'rainwood-household-2', familyRole: 'reed-trap-fisher', title: 'Reed-trap fisher', elder: false, worksiteId: 'rainwood-reed-traps',
+    offset: Object.freeze([10, 7]), speed: 0.76, wearsHat: false, wearsCape: true, carriesStaff: false,
+    bodyTint: '#82a884', legTint: '#536d55', capeTint: '#709270', hatTint: '#c1ad79',
+    greeting: 'I set the reed traps where the stream slows, then leave the smallest fish to grow.'
+  }),
+  Object.freeze({
+    id: 'baraka-rainwood', name: 'Baraka', clanId: 'rainwood', householdId: 'rainwood-household-3', familyRole: 'seed-keeper', title: 'Seed keeper', elder: false, worksiteId: 'rainwood-seed-store',
+    offset: Object.freeze([-13, -10]), speed: 0.68, wearsHat: true, wearsCape: false, carriesStaff: false,
+    bodyTint: '#c5ad78', legTint: '#6a7158', capeTint: '#8aa277', hatTint: '#c9af79',
+    greeting: 'Keep a little seed from every healthy plant. A diverse garden weathers a hard season.'
+  }),
+  Object.freeze({
     id: 'kito-ashwake', name: 'Mzee Kito', clanId: 'ashwake', householdId: 'ashwake-household-1', familyRole: 'elder', title: 'Beacon patrol guard', elder: true, patrol: true, worksiteId: 'ashwake-watch',
     offset: Object.freeze([-4, 2]), speed: 0.5, wearsHat: true, wearsCape: true, carriesStaff: true,
     bodyTint: '#c9b39e', legTint: '#747078', capeTint: '#c9a37d', hatTint: '#c6b8a1',
@@ -93,6 +123,18 @@ export const ISLAND_SETTLERS = Object.freeze([
     offset: Object.freeze([2, 6]), speed: 0.74, wearsHat: true, wearsCape: false, carriesStaff: false,
     bodyTint: '#c2b29d', legTint: '#646875', capeTint: '#c28a68', hatTint: '#a9a08c',
     greeting: 'The old beacon still points west. It only needs a patient hand.'
+  }),
+  Object.freeze({
+    id: 'zawadi-ashwake', name: 'Zawadi', clanId: 'ashwake', householdId: 'ashwake-household-2', familyRole: 'charcoal-maker', title: 'Charcoal maker', elder: false, worksiteId: 'ashwake-charcoal',
+    offset: Object.freeze([8, 8]), speed: 0.72, wearsHat: false, wearsCape: true, carriesStaff: false,
+    bodyTint: '#bc8e72', legTint: '#625854', capeTint: '#a96b51', hatTint: '#b7a68a',
+    greeting: 'Dry wood makes cleaner charcoal. We let the forest recover between careful cuts.'
+  }),
+  Object.freeze({
+    id: 'doto-ashwake', name: 'Doto', clanId: 'ashwake', householdId: 'ashwake-household-3', familyRole: 'game-steward', title: 'Forest-edge steward', elder: false, worksiteId: 'ashwake-forest-edge',
+    offset: Object.freeze([-10, -8]), speed: 0.78, wearsHat: true, wearsCape: false, carriesStaff: false,
+    bodyTint: '#d4a582', legTint: '#6b5f56', capeTint: '#bc8163', hatTint: '#bca67d',
+    greeting: 'We watch the forest edge so young animals and new shoots have room to return.'
   })
 ]);
 
@@ -121,7 +163,12 @@ function seededRange(random, min, max) { return min + random.next() * (max - min
 export function createSettlerSimulation({ seed = 41041, heightAt = islandHeightAt, seaLevel = 0, homes = [], obstacles = [] } = {}) {
   const random = xoshiro128ss(normalizeSeed(seed) ^ 0x4e504353);
   const sample = (x, z, level = seaLevel) => sampleSettlerGround(x, z, heightAt, level);
-  const homeByResident = new Map((homes || []).filter((home) => home?.residentId && home?.interior).map((home) => [home.residentId, home]));
+  const homeByResident = new Map();
+  for (const home of homes || []) {
+    if (!home?.interior) continue;
+    const residents = home.residents?.length ? home.residents : [home.residentId];
+    for (const residentId of residents) if (residentId) homeByResident.set(residentId, home);
+  }
 
   function findStart(x, z, clan) {
     const direct = sample(x, z);

@@ -27,7 +27,11 @@ test('habitat wildlife visuals build and update instanced animal batches', (t) =
   assert.ok(names.has('sun-basking island geckos'));
   assert.ok(names.has('tidal shore crabs'));
   assert.ok(names.has('wild boar · Ashwake hunting grounds'));
+  assert.ok(names.has('rare endemic plants · habitat-restricted rosettes'));
+  assert.ok(names.has('Veilwater endemic canopy snails'));
   assert.ok(wildlife.population.animals.length > 45);
+  assert.ok(wildlife.population.plants.length >= 13);
+  assert.equal(wildlife.population.animals.filter((animal) => animal.endemic).length, 5);
 
   wildlife.update(1 / 60, 0.1, { x: 0, z: 0 }, true);
   assert.ok(wildlife.population.animals.every((animal) => Number.isFinite(animal.x + animal.y + animal.z)));
