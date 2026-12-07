@@ -72,8 +72,9 @@ export function installStylizedShading(material) {
 export function cloneStylizedMaterial(material) {
   if (!material?.clone) return null;
   const clone = material.clone();
+  clone.userData ||= {};
+  delete clone.userData.castawayCsmShadows;
   if (material.userData?.castawayStylizedShading === 1) {
-    clone.userData ||= {};
     delete clone.userData.castawayStylizedShading;
     delete clone.userData.castawayHighlightUniform;
     installStylizedShading(clone);

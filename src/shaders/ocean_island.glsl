@@ -94,10 +94,6 @@ float caustic(vec2 p) {
   float v = sin(a.x * 3.1 + a.y * 2.7) * cos(b.x * 2.5 - b.y * 3.3);
   return smoothstep(0.28, 0.98, v * 0.5 + 0.5);
 }
-vec3 aces(vec3 color) {
-  const float a = 2.51; const float b = 0.03; const float c = 2.43; const float d = 0.59; const float e = 0.14;
-  return clamp((color * (a * color + b)) / (color * (c * color + d) + e), 0.0, 1.0);
-}
 void main() {
   vec3 n = normalize(vNormal);
   vec3 viewDir = normalize(uCameraPosition - vWorldPos);
@@ -123,7 +119,6 @@ void main() {
   float fogDensityScale = 0.6 + heightFalloff * 1.25;
   float distanceFog = 1.0 - exp(-uFogDensity * uFogDensity * fogDistance * fogDistance * fogDensityScale);
   color = mix(color, uFogColor, clamp(distanceFog, 0.0, 0.92));
-  color = aces(color);
-  color = pow(color, vec3(1.0 / 2.2));
+  // Keep this pass linear; the shared fullscreen composite applies ACES and sRGB once.
   outColor = vec4(color, 0.97);
 }

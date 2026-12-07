@@ -23,6 +23,8 @@ import { createGltfAssetLoader } from './gltfAssetLoader.js';
 import { createInstancedResourceBatches, setInstancedResourceColor, setInstancedResourceVisible } from './instancedResources.js';
 import { isDistanceLodActive } from './lod.js';
 import { createWebGLRenderer } from './webglBackend.js';
+import { createDynamicEnvironmentProbe } from './environmentProbe.js';
+import { createShadowCascades, installShadowCascadesOnObject } from './shadowCascades.js';
 import { createRaftState, stepRaft } from './raftPhysics.js';
 import { createRowboatState, stepRowboat } from './rowboatPhysics.js';
 import { advanceHarborFerryService, createHarborFerryService, getHarborDock, HARBOR_PLAYER_START, harborSecondsUntilDock, harborServiceStatus, nearestHarborDock } from './harborFerry.js';
@@ -30,7 +32,7 @@ import { createHarborVisuals } from './harborVisuals.js';
 import { getHumanFacingYaw, HUMAN_TURN_RATE, playerMoveSpeed, selectHumanMotion, turnHumanYaw } from './humanMotion.js';
 import { COYOTE_TIME_SECONDS, motionEaseFactor, stepGroundMotion } from './groundMotion.js';
 import { createFeedbackSystem } from './feedbackSystem.js';
-import { firstPersonCameraPose, terrainSafeCameraPosition, keepCameraAboveGround } from './cameraRig.js';
+import { geometrySafeCameraPosition, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose, keepCameraAboveGround } from './cameraRig.js';
 import { createSettlerSimulation } from './settlers.js';
 import { createSettlerActors, preparePlayerHumanRig, setSettlerShadow } from './settlerVisuals.js';
 import { CLAN_HOUSING_CLEARINGS, createClanCamps, updateClanCamps } from './clanCamps.js';
@@ -54,6 +56,7 @@ import { daylightAt, solarPosition } from './timeOfDay.js';
 import { simulateEcology } from './ecologyMirror.js';
 import { normalizeMysteryJournal, revealMysteryClues } from './mystery.js';
 import { recordRetentionEvent } from './retentionRuntime.js';
+import { travelPromptUnlocked } from './retention.js';
 import oceanShader from '../../shaders/ocean_island.glsl?raw';
 
 const SEED = 41041;
@@ -99,20 +102,10 @@ function makeSky(scene) {
   scene.fog = new THREE.FogExp2('#aac8c5', 0.00145);
   const hemisphere = new THREE.HemisphereLight(0xd7f0e7, 0x3a493b, 1.5);
   scene.add(hemisphere);
+  // The directional source remains as the time-of-day model; CSM supplies the live scene lights.
   const sun = new THREE.DirectionalLight(0xffd4a7, 2.55);
   sun.position.set(-110, 130, 150);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(1536, 1536);
-  sun.shadow.camera.left = -180;
-  sun.shadow.camera.right = 180;
-  sun.shadow.camera.top = 180;
-  sun.shadow.camera.bottom = -180;
-  sun.shadow.camera.near = 1;
-  sun.shadow.camera.far = 480;
-  sun.shadow.bias = -0.0002;
-  sun.shadow.normalBias = 0.025;
-  scene.add(sun);
-  scene.add(sun.target);
+  sun.castShadow = false;
   const disc = new THREE.Mesh(new THREE.SphereGeometry(8, 20, 14), new THREE.MeshBasicMaterial({ color: '#fff0c8', fog: false, toneMapped: false }));
   disc.layers.enable(BLOOM_LAYER);
   scene.add(disc);
@@ -774,9 +767,15 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const scene = new THREE.Scene();
   const renderer = createWebGLRenderer(canvas, { pixelRatio: basePixelRatio * renderScaleForQuality(quality) });
   renderer.setSize(canvas.clientWidth || window.innerWidth, canvas.clientHeight || window.innerHeight, false);
-  const postFx = createPostProcessor(renderer, { bloomLayer: BLOOM_LAYER });
+  const postFx = createPostProcessor(renderer, { bloomLayer: BLOOM_LAYER, quality });
+  const environmentProbe = createDynamicEnvironmentProbe(renderer, scene, {
+    onError: (error) => console.warn('PMREM environment unavailable; retaining hemisphere and sun lighting.', error)
+  });
   const qualityGovernor = createQualityGovernor({ quality, onChange: (change) => {
     quality = change.quality;
+    postFx.setQuality(quality);
+    shadowCascades.setQuality(quality);
+    shadowFrustumFov = camera.fov;
     renderer.setPixelRatio(basePixelRatio * renderScaleForQuality(quality));
     resize();
     settings.update((current) => ({ ...current, quality }));
@@ -799,6 +798,17 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const clanCamps = createClanCamps(scene, terrainHeight, { terrainGeometry: world.geometry });
   const clanActivity = createClanActivityVisuals(scene, terrainHeight);
   const sky = makeSky(scene);
+  const shadowCascades = createShadowCascades({ camera, scene, sun: sky.sun, quality });
+  let shadowFrustumFov = camera.fov;
+  function updateShadowFrustums() {
+    shadowCascades.updateFrustums();
+    shadowFrustumFov = camera.fov;
+  }
+  function installWorldShading(root) {
+    const installedShadowMaterials = installShadowCascadesOnObject(shadowCascades.csm, root);
+    installStylizedShadingOnObject(root);
+    if (installedShadowMaterials > 0) updateShadowFrustums();
+  }
   const signalGlint = new THREE.Mesh(
     new THREE.SphereGeometry(0.48, 14, 10),
     new THREE.MeshBasicMaterial({ color: '#fff3a8', transparent: true, opacity: 0.95, fog: false, toneMapped: false })
@@ -838,7 +848,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (destroyed) { disposeSceneResources(gltf.scene); return; }
     const rig = gltf.scene;
     preparePlayerHumanRig(rig);
-    installStylizedShadingOnObject(rig);
+    installWorldShading(rig);
     const bounds = new THREE.Box3();
     rig.updateMatrixWorld(true);
     rig.traverse((object) => { if (object.isMesh && object.visible) bounds.expandByObject(object); });
@@ -860,7 +870,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     actor.visible = false;
     settlerActors = createSettlerActors(scene, rig, clips, settlerSimulation.settlers);
     ferryActors = createSettlerActors(scene, rig, clips, [...harborService.crew, ...harborService.passengers]);
-    for (const settlerActor of [...settlerActors, ...ferryActors]) installStylizedShadingOnObject(settlerActor.group);
+    for (const settlerActor of [...settlerActors, ...ferryActors]) installWorldShading(settlerActor.group);
     console.info('Castaway survivor glTF ready ·', clips.length, 'animation clips ·', settlerActors.length, 'island settlers ·', ferryActors.length, 'harbor visitors');
   }, undefined, (error) => {
     if (!destroyed) console.warn('Castaway survivor glTF unavailable; using procedural fallback.', error);
@@ -902,11 +912,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     && !savedState.raft?.aboard && !savedState.rowboat?.aboard && !savedState.ferry?.playerAboard;
   const startX = legacyHarborSpawn ? HARBOR_PLAYER_START.x : savedPlayerX;
   const startZ = legacyHarborSpawn ? HARBOR_PLAYER_START.z : savedPlayerZ;
+  const spawnGround = terrainHeight(startX, startZ);
+  const savedPlayerY = !legacyHarborSpawn && Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1)
+    ? savedPlayer.y
+    : spawnGround;
+  const startPlayerY = savedPlayer.swimming ? savedPlayerY : Math.max(savedPlayerY, spawnGround);
   let player = {
     x: startX,
-    y: !legacyHarborSpawn && Number.isFinite(savedPlayer.y) && (savedPlayer.y !== 0 || islandDay > 1)
-      ? savedPlayer.y
-      : terrainHeight(startX, startZ),
+    y: startPlayerY,
     z: startZ,
     vx: 0, vy: 0, vz: 0, yaw: (savedPlayer.heading || 0) * Math.PI / 180, pitch: -0.13,
     grounded: savedPlayer.grounded !== false, coyoteTime: 0, swimming: Boolean(savedPlayer.swimming), diving: Boolean(savedPlayer.diving),
@@ -994,13 +1007,14 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     playerBoat: rowboatRuntime,
     ferryBoat: harborService.boat
   });
+  const cameraColliders = harborVisuals.cameraColliders || [];
   let fireGroup = null;
   if (savedState.fire?.lit && Number.isFinite(savedState.fire.x) && Number.isFinite(savedState.fire.z)) {
     fireGroup = createFireVisual();
     fireGroup.position.set(savedState.fire.x, savedState.fire.y || 0, savedState.fire.z);
     scene.add(fireGroup);
   }
-  installStylizedShadingOnObject(scene);
+  installWorldShading(scene);
   const target = new THREE.Vector3();
   const cameraPosition = new THREE.Vector3();
   const cameraLook = new THREE.Vector3();
@@ -1020,6 +1034,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   const cameraMotionVector = new THREE.Vector2();
   let hasCameraHistory = false;
   const cameraRollAxis = new THREE.Vector3(0, 0, 1);
+  const cameraCollisionRaycaster = new THREE.Raycaster();
   const input = createInputRouter(canvas, (action, value) => {
     if (action === 'camera') player.firstPerson = Boolean(value);
     if (action === 'interact') interact();
@@ -1428,6 +1443,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const rowboatDistance = Math.hypot(rowboatRuntime.x - player.x, rowboatRuntime.z - player.z);
     const rowboatLanding = rowboatAboard ? findRowboatLanding() : null;
     const harbor = nearestHarborDock(player.x, player.z, 5.2, 'land');
+    const showTravelPrompt = travelPromptUnlocked(get(gameState));
     let harborAction = false;
     if (playerOnFerry) {
       const destination = getHarborDock(playerFerryDestinationId)?.name || 'the next landing';
@@ -1436,18 +1452,18 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
       harborAction = true;
     } else if (rowboatAboard) {
       action = { label: rowboatLanding ? 'Step ashore' : 'Row toward shore', icon: '⌁', kind: 'rowboat', enabled: Boolean(rowboatLanding) };
-    } else if (harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) {
+    } else if (showTravelPrompt && harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) {
       const destination = getHarborDock(harborService.toDockId)?.name || 'the other landing';
       action = { label: `Board ferry to ${destination}`, icon: '↔', kind: 'ferry', enabled: true };
       harborAction = true;
-    } else if (rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) {
+    } else if (showTravelPrompt && rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) {
       action = { label: 'Board the rowboat', icon: '⌁', kind: 'rowboat', enabled: true };
-    } else if (harbor) {
+    } else if (showTravelPrompt && harbor) {
       const eta = Math.ceil(harborSecondsUntilDock(harborService, harbor.dock.id));
       action = { label: `Wait for ferry · ${Math.floor(eta / 60)}:${String(eta % 60).padStart(2, '0')}`, icon: '↔', kind: 'ferry', enabled: true };
       harborAction = true;
     }
-    setHighlightedResource(!player.swimming && !shouldTalk && !nearbyGate && !harborAction && !rowboatAboard && rowboatDistance >= 10.2 && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
+    setHighlightedResource(!player.swimming && !shouldTalk && !nearbyGate && !harborAction && !rowboatAboard && (!showTravelPrompt || rowboatDistance >= 10.2) && near.node && near.distance < INTERACTABLE_HIGHLIGHT_RANGE ? near.node : null);
     gameState.update((state) => ({ ...state, activeAction: action }));
   }
 
@@ -1486,11 +1502,12 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if (playerOnFerry) return disembarkFerry();
     if (rowboatAboard) return disembarkRowboat();
     if (voyage?.launched && Math.hypot(voyage.x - player.x, voyage.z - player.z) < 7.5) return boardRaft();
+    const showTravelPrompt = travelPromptUnlocked(get(gameState));
     const harbor = nearestHarborDock(player.x, player.z, 5.2, 'land');
-    if (harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) return boardFerry();
+    if (showTravelPrompt && harbor && harborService.status === 'docked' && harborService.currentDockId === harbor.dock.id) return boardFerry();
     const rowboatDistance = Math.hypot(rowboatRuntime.x - player.x, rowboatRuntime.z - player.z);
-    if (rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) return boardRowboat();
-    if (harbor) return boardFerry();
+    if (showTravelPrompt && rowboatDistance < 10.2 && (!player.swimming || rowboatDistance < 5.5)) return boardRowboat();
+    if (showTravelPrompt && harbor) return boardFerry();
     const nearbyGate = nearestGate(4.2);
     if (nearbyGate && !player.swimming) { toggleClanGate(nearbyGate.gate); return; }
     const near = nearestResource();
@@ -1614,7 +1631,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     inventory.tinder -= 1;
     inventory.stick -= 1;
     fireGroup = createFireVisual();
-    installStylizedShadingOnObject(fireGroup);
+    installWorldShading(fireGroup);
     fireGroup.position.set(x, y, z);
     scene.add(fireGroup);
     gameState.update((current) => ({
@@ -1656,7 +1673,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const placed = placeBuild(type, { x, y, z, rotation: player.yaw });
     if (!placed.ok) { gameState.notify(placed.reason, 'warning'); return placed; }
     const visual = createStructureVisual(type);
-    installStylizedShadingOnObject(visual);
+    installWorldShading(visual);
     visual.position.set(placed.piece.x, placed.piece.y, placed.piece.z);
     visual.rotation.y = placed.piece.rotation;
     scene.add(visual);
@@ -1706,7 +1723,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     if ((state.inventory.sailKit || 0) < 1 || (state.inventory.keelKit || 0) < 1) { gameState.notify('Craft a palm-cloth sail and simple keel first.', 'warning'); return { ok: false }; }
     const inventory = { ...state.inventory, sailKit: state.inventory.sailKit - 1, keelKit: state.inventory.keelKit - 1 };
     addRaftRigVisual(raftVisual);
-    installStylizedShadingOnObject(raftVisual);
+    installWorldShading(raftVisual);
     raftRuntime.seaworthy = true;
     gameState.patch({ inventory, raft: { ...state.raft, seaworthy: true } });
     gameState.notify('Sail and keel rigged. Trim the sail to the trade wind.', 'success');
@@ -2223,13 +2240,17 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
   }
 
   function moveCameraSafely(smoothing, delta, clearance) {
-    const desired = terrainSafeCameraPosition(target, cameraPosition, terrainHeight, { clearance });
-    cameraPosition.set(desired.x, desired.y, desired.z);
+    const terrainSafeDesired = terrainSafeCameraPosition(target, cameraPosition, terrainHeight, { clearance });
+    const geometrySafeDesired = geometrySafeCameraPosition(target, terrainSafeDesired, cameraCollisionRaycaster, cameraColliders);
+    cameraPosition.set(geometrySafeDesired.x, geometrySafeDesired.y, geometrySafeDesired.z);
     camera.position.lerp(cameraPosition, 1 - Math.exp(-delta * smoothing));
-    const safePath = terrainSafeCameraPosition(target, camera.position, terrainHeight, { clearance });
-    camera.position.set(safePath.x, safePath.y, safePath.z);
+    const terrainSafePath = terrainSafeCameraPosition(target, camera.position, terrainHeight, { clearance });
+    const geometrySafePath = geometrySafeCameraPosition(target, terrainSafePath, cameraCollisionRaycaster, cameraColliders);
+    camera.position.set(geometrySafePath.x, geometrySafePath.y, geometrySafePath.z);
     const safeFloor = keepCameraAboveGround(camera.position, terrainHeight, clearance);
-    camera.position.set(safeFloor.x, safeFloor.y, safeFloor.z);
+    const safeGeometry = pushCameraOutOfGeometry(safeFloor, cameraCollisionRaycaster, cameraColliders, { radius: 0.16 });
+    const safeFinal = keepCameraAboveGround(safeGeometry, terrainHeight, clearance);
+    camera.position.set(safeFinal.x, safeFinal.y, safeFinal.z);
   }
 
   function updateCameraMotionVector(delta) {
@@ -2321,7 +2342,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const yaw = player.yaw;
     const pitch = player.pitch;
     if (player.firstPerson) {
-      const pose = firstPersonCameraPose(player, yaw, pitch);
+      const pose = terrainSafeFirstPersonCameraPose(player, yaw, pitch, terrainHeight);
       const swaySettings = get(settings);
       const swayStrength = swaySettings.reducedMotion ? 0 : clamp((Number(swaySettings.cameraSway) || 0) / 100, 0, 1);
       const locomotion = clamp(Math.hypot(player.vx, player.vz) / 2.4, 0, 1);
@@ -2345,6 +2366,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     const requestedFov = clamp((Number(accessibility.fieldOfView) || 60) + (player.swimming ? 4 : 0), 50, 100);
     camera.fov = lerp(camera.fov, requestedFov, 1 - Math.exp(-delta * 2));
     camera.updateProjectionMatrix();
+    if (Math.abs(camera.fov - shadowFrustumFov) >= 0.25) updateShadowFrustums();
     const baseCameraPosition = cameraBasePosition.copy(camera.position);
     const baseCameraQuaternion = cameraBaseQuaternion.copy(camera.quaternion);
     const feedbackSample = feedback.sample();
@@ -2372,7 +2394,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     water.material.uniforms.uCameraPosition.value.copy(camera.position);
     const motionVector = updateCameraMotionVector(delta);
     const motionBlur = accessibility.reducedMotion || !accessibility.motionBlur ? 0 : 0.62;
+    shadowCascades.update(sky.sun);
     renderer.info.reset();
+    environmentProbe.update({ ...lighting, sunDirection: sky.sun.position }, { quality: qualityGovernor.quality, elapsed: player.elapsed });
     try {
       postFx.render(scene, camera, lighting, selectedTheme, qualityGovernor.quality, { strength: motionBlur, vector: motionVector });
     } finally {
@@ -2394,6 +2418,7 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     postFx.setSize(width, height, basePixelRatio * renderScaleForQuality(qualityGovernor.quality));
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
+    updateShadowFrustums();
   }
   if ('ResizeObserver' in window) {
     resizeObserver = new ResizeObserver(resize);
@@ -2431,6 +2456,10 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
         gpuGeometries: renderer.info.memory.geometries,
         gpuTextures: renderer.info.memory.textures,
         gpuPrograms: renderer.info.programs?.length ?? 0,
+        shadowCascades: shadowCascades.budget.cascades,
+        shadowMapSize: shadowCascades.budget.mapSize,
+        postMsaaSamples: postFx.quality.samples,
+        bloomLevels: postFx.quality.bloomLevels,
         heap: performance.memory?.usedJSHeapSize ?? null
       });
     }
@@ -2455,6 +2484,9 @@ export function createWorldRenderer(canvas, { onAction = () => {}, onStats = () 
     characterAnimator?.dispose();
     for (const actor of [...settlerActors, ...ferryActors]) actor.animator?.dispose();
     gltfAssets.dispose();
+    harborVisuals.dispose?.();
+    environmentProbe.dispose();
+    shadowCascades.dispose();
     postFx.dispose();
     disposeSceneResources(scene);
     renderer.dispose();

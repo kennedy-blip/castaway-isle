@@ -66,6 +66,7 @@ function createTerrainDetailMaps(seed) {
   const albedo = new Uint8Array(size * size * 4);
   const heights = new Float32Array(size * size);
   const normal = new Uint8Array(size * size * 4);
+  const roughness = new Uint8Array(size * size * 4);
   const phase = (seed >>> 0) % 991;
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
@@ -80,6 +81,11 @@ function createTerrainDetailMaps(seed) {
       albedo[index + 1] = luminance;
       albedo[index + 2] = Math.max(0, luminance - 5);
       albedo[index + 3] = 255;
+      const surfaceRoughness = Math.round(Math.max(208, Math.min(255, 239 + broad * 6 + grain * 10)));
+      roughness[index] = surfaceRoughness;
+      roughness[index + 1] = surfaceRoughness;
+      roughness[index + 2] = surfaceRoughness;
+      roughness[index + 3] = 255;
       heights[y * size + x] = height;
     }
   }
@@ -111,7 +117,11 @@ function createTerrainDetailMaps(seed) {
     texture.needsUpdate = true;
     return texture;
   };
-  return { albedo: makeTexture(albedo, THREE.SRGBColorSpace), normal: makeTexture(normal) };
+  return {
+    albedo: makeTexture(albedo, THREE.SRGBColorSpace),
+    normal: makeTexture(normal),
+    roughness: makeTexture(roughness)
+  };
 }
 
 export function createTerrainGeometry(seed = 41, segments = 256, extent = 820) {
@@ -237,7 +247,8 @@ export function createTerrain(seed = 41) {
     vertexColors: true,
     map: detail.albedo,
     normalMap: detail.normal,
-    roughness: 0.96,
+    roughnessMap: detail.roughness,
+    roughness: 0.94,
     metalness: 0,
     flatShading: false
   });

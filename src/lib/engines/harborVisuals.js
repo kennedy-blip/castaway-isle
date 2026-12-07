@@ -11,7 +11,7 @@ function addMesh(group, geometry, material, position, rotation = [0, 0, 0]) {
   return mesh;
 }
 
-function createDockVisual(scene, dock, heightAt) {
+function createDockVisual(scene, dock, heightAt, cameraColliderMaterial) {
   const group = new THREE.Group();
   group.name = `${dock.name} timber landing`;
   const wood = new THREE.MeshStandardMaterial({ color: '#76563d', roughness: 0.94 });
@@ -26,12 +26,14 @@ function createDockVisual(scene, dock, heightAt) {
   const segments = Math.max(4, Math.ceil(length / 1.15));
   const pointAt = (t) => ({ x: dock.land.x + dx * t, z: dock.land.z + dz * t });
   const deckHeightAt = (point) => Math.max(0.82, heightAt(point.x, point.z) + 0.28);
+  const addDockMesh = (parent, geometry, material, position, rotation = [0, 0, 0]) =>
+    addMesh(parent, geometry, material, position, rotation);
 
   for (let index = 0; index < segments; index += 1) {
     const t = (index + 0.5) / segments;
     const point = pointAt(t);
     const deckY = deckHeightAt(point);
-    addMesh(group, new THREE.BoxGeometry(2.55, 0.14, length / segments + 0.035),
+    addDockMesh(group, new THREE.BoxGeometry(2.55, 0.14, length / segments + 0.035),
       index % 3 ? sunlitWood : wood, [point.x, deckY, point.z], [0, yaw, 0]);
   }
 
@@ -48,7 +50,7 @@ function createDockVisual(scene, dock, heightAt) {
       const ground = heightAt(x, z);
       const bottom = Number.isFinite(ground) ? Math.min(ground, deckY - 0.55) : deckY - 1.3;
       const postLength = Math.max(0.7, deckY - bottom + 0.45);
-      addMesh(group, new THREE.CylinderGeometry(0.075, 0.11, postLength, 6), wood,
+      addDockMesh(group, new THREE.CylinderGeometry(0.075, 0.11, postLength, 6), wood,
         [x, deckY - postLength / 2 + 0.05, z]);
     }
   }
@@ -60,9 +62,9 @@ function createDockVisual(scene, dock, heightAt) {
   const signZ = dock.land.z + Math.cos(yaw) * 1.65;
   sign.position.set(signX, railY, signZ);
   sign.rotation.y = yaw;
-  addMesh(sign, new THREE.BoxGeometry(1.5, 0.12, 0.13), wood, [0, -0.62, 0]);
-  addMesh(sign, new THREE.BoxGeometry(0.12, 1.35, 0.12), wood, [0, 0, 0]);
-  const board = addMesh(sign, new THREE.BoxGeometry(1.45, 0.58, 0.1), sunlitWood, [0, 0.34, 0]);
+  addDockMesh(sign, new THREE.BoxGeometry(1.5, 0.12, 0.13), wood, [0, -0.62, 0]);
+  addDockMesh(sign, new THREE.BoxGeometry(0.12, 1.35, 0.12), wood, [0, 0, 0]);
+  const board = addDockMesh(sign, new THREE.BoxGeometry(1.45, 0.58, 0.1), sunlitWood, [0, 0.34, 0]);
   board.name = `${dock.sign} carved harbor placard`;
   if (typeof document !== 'undefined') {
     const canvas = document.createElement('canvas');
@@ -102,7 +104,31 @@ function createDockVisual(scene, dock, heightAt) {
   buoy.scale.set(0.78, 1.25, 0.78);
   group.add(buoy);
   scene.add(group);
-  return { group, dock, buoy, sign };
+
+  // Keep the camera broad phase cheap: a few deck slabs and one route-sign proxy
+  // cover the whole landing without ray-testing every visual plank and piling.
+  const cameraColliders = [];
+  const colliderGeometries = [];
+  const deckColliderGeometry = new THREE.BoxGeometry(2.55, 0.2, length / 3 + 0.06);
+  colliderGeometries.push(deckColliderGeometry);
+  for (let index = 0; index < 3; index += 1) {
+    const point = pointAt((index + 0.5) / 3);
+    const collider = new THREE.Mesh(deckColliderGeometry, cameraColliderMaterial);
+    collider.name = `${dock.name} deck camera collision proxy ${index + 1}`;
+    collider.position.set(point.x, deckHeightAt(point), point.z);
+    collider.rotation.y = yaw;
+    collider.updateMatrixWorld(true);
+    cameraColliders.push(collider);
+  }
+  const signColliderGeometry = new THREE.BoxGeometry(1.6, 1.8, 0.22);
+  colliderGeometries.push(signColliderGeometry);
+  const signCollider = new THREE.Mesh(signColliderGeometry, cameraColliderMaterial);
+  signCollider.name = `${dock.name} route sign camera collision proxy`;
+  signCollider.position.set(signX, railY + 0.05, signZ);
+  signCollider.rotation.y = yaw;
+  signCollider.updateMatrixWorld(true);
+  cameraColliders.push(signCollider);
+  return { group, dock, buoy, sign, cameraColliders, colliderGeometries };
 }
 
 export function createRowboatVisual(scene, boat, { name = 'island rowboat', pennantColor = '#f2a33a' } = {}) {
@@ -194,7 +220,10 @@ export function createHarborVisuals(scene, heightAt, {
   playerBoat = null,
   ferryBoat = null
 } = {}) {
-  const dockVisuals = docks.map((dock) => createDockVisual(scene, dock, heightAt));
+  const cameraColliderMaterial = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false, depthWrite: false });
+  const dockVisuals = docks.map((dock) => createDockVisual(scene, dock, heightAt, cameraColliderMaterial));
+  const cameraColliders = dockVisuals.flatMap((dock) => dock.cameraColliders);
+  const colliderGeometries = new Set(dockVisuals.flatMap((dock) => dock.colliderGeometries));
   const playerSkiff = playerBoat
     ? createRowboatVisual(scene, playerBoat, { name: 'loaner shoreline rowboat', pennantColor: '#f2a33a' })
     : null;
@@ -212,5 +241,15 @@ export function createHarborVisuals(scene, heightAt, {
   }
 
   update();
-  return { docks: dockVisuals, playerBoat: playerSkiff, ferryBoat: ferrySkiff, update };
+  return {
+    docks: dockVisuals,
+    playerBoat: playerSkiff,
+    ferryBoat: ferrySkiff,
+    cameraColliders,
+    update,
+    dispose() {
+      cameraColliderMaterial.dispose();
+      for (const geometry of colliderGeometries) geometry.dispose();
+    }
+  };
 }

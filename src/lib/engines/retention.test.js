@@ -10,7 +10,8 @@ import {
   getOnboardingSnapshot,
   normalizeRetentionState,
   ONBOARDING_MISSIONS,
-  reconcileRetentionProgress
+  reconcileRetentionProgress,
+  travelPromptUnlocked
 } from './retention.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -34,6 +35,18 @@ function makeGame(overrides = {}) {
 function event(game, name, properties = {}, at = 1000) {
   return applyRetentionEvent(game, name, properties, at);
 }
+
+test('travel prompts stay secondary until the first gather and craft missions are complete', () => {
+  let game = makeGame();
+  assert.equal(travelPromptUnlocked(game), false);
+  game = event({ ...game, fire: { lit: true }, goals: { ...game.goals, fire: true } }, 'fire', { fireMethod: 'bow-drill' }, 500).state;
+  game = event({ ...game, discovered: ['reef'] }, 'landmark', { landmarkId: 'reef' }, 700).state;
+  assert.equal(travelPromptUnlocked(game), false, 'other completed milestones do not bypass the ordered onboarding steps');
+  game = event({ ...game, inventory: { stick: 1 } }, 'gather', { resourceType: 'stick' }, 1000).state;
+  assert.equal(travelPromptUnlocked(game), false, 'the ferry tease does not replace the craft mission');
+  game = event({ ...game, crafted: ['cord'] }, 'craft', { recipeId: 'cord' }, 2000).state;
+  assert.equal(travelPromptUnlocked(game), true, 'travel prompts appear as onboarding advances to the first-fire mission');
+});
 
 test('first-hour events complete missions once and fill the persisted funnel in order-independent steps', () => {
   let game = makeGame();

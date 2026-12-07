@@ -47,9 +47,11 @@ test('stylized shading adds light-banded rim light and height-aware fog to stand
 test('cloned interactable materials keep the toon rim and receive an independent highlight uniform', () => {
   const source = new THREE.MeshStandardMaterial({ color: '#8a6042' });
   installStylizedShading(source);
+  source.userData.castawayCsmShadows = 1;
   const clone = cloneStylizedMaterial(source);
   assert.ok(clone);
   assert.equal(clone.userData.castawayStylizedShading, 1);
+  assert.equal(clone.userData.castawayCsmShadows, undefined, 'a cloned material can be registered with the active CSM instance');
   assert.notEqual(clone.userData.castawayHighlightUniform, source.userData.castawayHighlightUniform);
 
   const shader = {
