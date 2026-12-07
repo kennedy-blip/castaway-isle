@@ -12,8 +12,10 @@ test('clan settlements contain enterable family homes and a communal hearth that
   const scene = new THREE.Scene();
   const settlements = createClanCamps(scene, () => 10);
   assert.equal(settlements.camps.length, 3);
-  assert.equal(settlements.homes.length, 9, 'three household dwellings are built for each three-person clan');
-  assert.ok(settlements.homes.every((home) => home.doorWidth >= 1.1 && home.obstacles.length === 5 && home.residentId && home.residentName));
+  assert.equal(settlements.homes.length, 9, 'each five-person clan shares three extended-family dwellings');
+  assert.ok(settlements.homes.every((home) => home.doorWidth >= 1.1 && home.obstacles.length === 5 && home.residentId && home.residentName && home.residents.length >= 1));
+  assert.equal(settlements.homes.reduce((total, home) => total + home.residents.length, 0), 15, 'all five residents in each clan are housed');
+  assert.equal(settlements.homes.filter((home) => home.residents.length === 2).length, 6, 'extended-family homes share space without multiplying the dwelling count');
   assert.equal(new Set(settlements.homes.map((home) => home.styleId)).size, 3, 'each clan uses its own coastal, forest, or volcanic house style');
   assert.equal(new Set(settlements.homes.map((home) => home.householdId)).size, 9, 'each open-door dwelling is assigned to one named household');
   assert.ok(settlements.obstacles.filter((obstacle) => obstacle.kind === 'home-wall').length >= 45);
@@ -78,7 +80,7 @@ test('players and assigned NPCs can path through every clan-house doorway and ba
   }
 });
 
-test('all nine residents can route to assigned homes across terrain and clan walls', (t) => {
+test('all fifteen residents can route to shared household homes across terrain and clan walls', (t) => {
   const terrain = createTerrainGeometry(41041);
   t.after(() => terrain.dispose());
   const originalHeight = (x, z) => terrainSurfaceHeightAt(terrain, x, z);
@@ -89,6 +91,8 @@ test('all nine residents can route to assigned homes across terrain and clan wal
   const territory = createClanActivityVisuals(scene, heightAt);
   const obstacles = [...territory.obstacles, ...settlements.obstacles];
   const simulation = createSettlerSimulation({ seed: 41041, heightAt, homes: settlements.homes, obstacles });
+  assert.equal(simulation.settlers.length, ISLAND_SETTLERS.length);
+  assert.ok(simulation.settlers.every((resident) => resident.home?.residents.includes(resident.id)), 'extended-family residents share a reachable home interior');
 
   for (const home of settlements.homes) {
     const resident = simulation.settlers.find((settler) => settler.id === home.residentId);

@@ -159,7 +159,7 @@ function addClanStyleDetails(home, clan, style, wallMaterial, trimMaterial, acce
   wallMaterial.userData.clanPalette = clan.id;
 }
 
-function createHouseholdHome(scene, clan, heightAt, index, site, resident) {
+function createHouseholdHome(scene, clan, heightAt, index, site, resident, householdResidents = []) {
   const style = HOME_STYLES[clan.id] || HOME_STYLES.tideglass;
   const yaw = site.yaw;
   const center = { x: site.x, z: site.z };
@@ -269,7 +269,8 @@ function createHouseholdHome(scene, clan, heightAt, index, site, resident) {
     doorWidth: HOUSE_DOOR_WIDTH,
     doorway, approach, interior, yaw, style: style.title, styleId: style.kind,
     residentId: resident?.id || null, residentName: resident?.name || 'Clan household',
-    residents: resident ? [resident.id] : [], householdId: resident?.householdId || `${clan.id}-household-${index + 1}`
+    residents: (householdResidents.length ? householdResidents : resident ? [resident] : []).map((entry) => entry.id),
+    householdId: resident?.householdId || `${clan.id}-household-${index + 1}`
   };
 }
 
@@ -306,7 +307,11 @@ export function createClanCamps(scene, heightAt, { terrainGeometry = null } = {}
   const poleMaterial = new THREE.MeshStandardMaterial({ color: '#604936', roughness: 0.9 });
   const plannedHomes = ISLAND_CLANS.flatMap((clan) => {
     const residents = ISLAND_SETTLERS.filter((settler) => settler.clanId === clan.id);
-    return selectHouseholdSites(clan, heightAt).map((site, index) => ({ clan, site, resident: residents[index], index }));
+    return selectHouseholdSites(clan, heightAt).map((site, index) => {
+      const householdId = `${clan.id}-household-${index + 1}`;
+      const householdResidents = residents.filter((resident) => resident.householdId === householdId);
+      return { clan, site, resident: householdResidents[0] || residents[index], householdResidents, index };
+    });
   });
   if (terrainGeometry) {
     const pads = plannedHomes.map(({ site }) => ({ x: site.x, y: heightAt(site.x, site.z), z: site.z }));
@@ -335,7 +340,7 @@ export function createClanCamps(scene, heightAt, { terrainGeometry = null } = {}
     scene.add(group);
 
     for (const planned of plannedHomes.filter((home) => home.clan.id === clan.id)) {
-      const home = createHouseholdHome(scene, clan, heightAt, planned.index, planned.site, planned.resident);
+      const home = createHouseholdHome(scene, clan, heightAt, planned.index, planned.site, planned.resident, planned.householdResidents);
       if (home.group) homes.push({ ...home, clan });
       obstacles.push(...home.obstacles);
     }

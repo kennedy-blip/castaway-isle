@@ -15,10 +15,46 @@ export const FLOWER_PATCHES = Object.freeze([
   Object.freeze({ id: 'sunny-ridge-blooms', name: 'Sunny Ridge', x: 55, z: -157, radius: 3.5, color: '#e9e2a2' })
 ]);
 
+export const ISLAND_ENDEMICS = Object.freeze([
+  Object.freeze({
+    id: 'veilwater-lantern-orchid', category: 'Plant', name: 'Veilwater lantern orchid',
+    habitat: 'Shaded spring margins', rarity: 'Very rare', form: 'orchid', color: '#bc8be0', count: 4,
+    centerX: -101, centerZ: -134, radius: 22, minHeight: 3, maxHeight: 35, maxSlope: 2.1,
+    biomes: Object.freeze(['palm-jungle', 'hidden-lagoon'])
+  }),
+  Object.freeze({
+    id: 'tideglass-salt-aster', category: 'Plant', name: 'Tideglass salt-aster',
+    habitat: 'Salt-sprayed southern strand', rarity: 'Rare', form: 'salt-aster', color: '#e9c587', count: 6,
+    centerX: 0, centerZ: 235, radius: 15, minHeight: 0.5, maxHeight: 12, maxSlope: 2.1,
+    biomes: Object.freeze(['coral-beach', 'palm-jungle'])
+  }),
+  Object.freeze({
+    id: 'caldera-cushion', category: 'Plant', name: 'Caldera cushion',
+    habitat: 'Wind-sheltered volcanic ledges', rarity: 'Very rare', form: 'cushion', color: '#db8d67', count: 3,
+    centerX: 8, centerZ: -5, radius: 78, minHeight: 32, maxHeight: 82, maxSlope: 3.1,
+    biomes: Object.freeze(['highland-cliff', 'volcano-peak'])
+  }),
+  Object.freeze({
+    id: 'veilwater-canopy-snail', category: 'Animal', name: 'Veilwater canopy snail',
+    habitat: 'Moist leaf litter beside the spring', rarity: 'Very rare', behavior: 'Moves slowly through damp litter; its short range keeps the population tied to the spring grove.', count: 3,
+    centerX: -101, centerZ: -134, radius: 22, minHeight: 3, maxHeight: 35, maxSlope: 2.2,
+    biomes: Object.freeze(['palm-jungle', 'hidden-lagoon'])
+  }),
+  Object.freeze({
+    id: 'satellite-blue-tail-skink', category: 'Animal', name: 'Satellite blue-tail skink',
+    habitat: 'Warm rocks on the satellite islet', rarity: 'Rare', behavior: 'Basks in brief sun patches and retreats into fissures when approached.', count: 2,
+    centerX: -323, centerZ: 38, radius: 17, minHeight: 1.2, maxHeight: 19, maxSlope: 2.5,
+    biomes: Object.freeze(['palm-jungle', 'coral-beach'])
+  })
+]);
+
+// Authored fictional endemics: their small ranges model isolation and habitat specialization, not real taxa.
 export const SPECIES_HABITATS = Object.freeze([
   Object.freeze({ id: 'songbird', name: 'Canopy birds', habitat: 'Palm canopy', behavior: 'Fly between trees, perch, then take flight again.', count: 9, icon: '⌁' }),
   Object.freeze({ id: 'butterfly', name: 'Butterflies', habitat: 'Flower patches', behavior: 'Flutter in small loops around nectar plants.', count: 12, icon: '✧' }),
   Object.freeze({ id: 'gecko', name: 'Island geckos', habitat: 'Warm jungle rocks', behavior: 'Bask in sun and scurry when approached.', count: 6, icon: '⌁' }),
+  Object.freeze({ id: 'islet-skink', name: 'Satellite blue-tail skink', habitat: 'Satellite-islet rock fissures', behavior: 'A short-range endemic that basks near the islet camp and retreats from people.', count: 2, icon: '⌁', endemic: true, rarity: 'Rare' }),
+  Object.freeze({ id: 'tree-snail', name: 'Veilwater canopy snail', habitat: 'Damp spring-grove leaf litter', behavior: 'A very slow endemic grazer with a tiny range around the freshwater spring.', count: 3, icon: '◍', endemic: true, rarity: 'Very rare' }),
   Object.freeze({ id: 'duck', name: 'Pond ducks', habitat: 'Freshwater pools', behavior: 'Paddle between spring-fed pools and reed beds.', count: 4, icon: '◒' }),
   Object.freeze({ id: 'fish', name: 'Freshwater fish', habitat: 'Ponds and lagoon', behavior: 'School in the clear water below the surface.', count: 12, icon: '◉' }),
   Object.freeze({ id: 'chicken', name: 'Village poultry', habitat: 'Clan settlements', behavior: 'Peck around coops and camp edges.', count: 6, icon: '◌' }),
@@ -159,6 +195,54 @@ export function createFlowerPatches({ seed = 41041, heightAt = defaultHeightAt(s
   });
 }
 
+export function createEndemicPlantPopulation({
+  seed = 41041,
+  heightAt = defaultHeightAt(seed),
+  ponds = FRESHWATER_PONDS
+} = {}) {
+  const random = seededRandom(seed ^ 0x85ebca6b);
+  const plants = [];
+  for (const species of ISLAND_ENDEMICS.filter((entry) => entry.category === 'Plant')) {
+    for (let index = 0; index < species.count; index += 1) {
+      let point = null;
+      for (let attempt = 0; attempt < 72 && !point; attempt += 1) {
+        const candidate = sampleGround(random, heightAt, {
+          centerX: species.centerX,
+          centerZ: species.centerZ,
+          radius: species.radius,
+          minHeight: species.minHeight,
+          maxHeight: species.maxHeight,
+          maxSlope: species.maxSlope,
+          biomes: species.biomes,
+          seed,
+          ponds,
+          avoidPonds: true
+        });
+        if (!candidate || plants.some((plant) => Math.hypot(plant.x - candidate.x, plant.z - candidate.z) < 1.15)) continue;
+        point = candidate;
+      }
+      if (!point) continue;
+      plants.push({
+        id: `${species.id}-${index + 1}`,
+        speciesId: species.id,
+        name: species.name,
+        form: species.form,
+        habitat: species.habitat,
+        rarity: species.rarity,
+        color: species.color,
+        x: point.x,
+        y: point.y,
+        z: point.z,
+        slope: point.slope,
+        biome: point.biome,
+        phase: random() * TAU,
+        scale: 0.78 + random() * 0.42
+      });
+    }
+  }
+  return plants;
+}
+
 function makeAnimal(random, species, properties = {}) {
   const phase = random() * TAU;
   return {
@@ -210,6 +294,7 @@ export function createHabitatPopulation({
   const random = seededRandom(seed ^ 0x9e3779b9);
   const freshwater = ponds || createFreshwaterPonds(seed);
   const flowers = flowerPatches || createFlowerPatches({ seed, heightAt, ponds: freshwater });
+  const endemicPlants = createEndemicPlantPopulation({ seed, heightAt, ponds: freshwater });
   const flowerSites = flowers.filter((patch) => patch.flowers?.length);
   const animals = [];
   const push = (animal) => { if (animal) animals.push(animal); };
@@ -270,6 +355,63 @@ export function createHabitatPopulation({
       size: 0.62 + random() * 0.2,
       bodyColor: index % 2 ? '#7b9a58' : '#9a9b60',
       activeRadius: 70
+    }));
+  }
+
+  const snailSpecies = ISLAND_ENDEMICS.find((species) => species.id === 'veilwater-canopy-snail');
+  for (let index = 0; index < snailSpecies.count; index += 1) {
+    push(makeGroundAnimal(random, 'tree-snail', heightAt, {
+      centerX: snailSpecies.centerX,
+      centerZ: snailSpecies.centerZ,
+      radius: snailSpecies.radius,
+      minHeight: snailSpecies.minHeight,
+      maxHeight: snailSpecies.maxHeight,
+      maxSlope: snailSpecies.maxSlope,
+      biomes: snailSpecies.biomes,
+      seed,
+      ponds: freshwater
+    }, {
+      speed: 0.075,
+      wanderRadius: 0.72,
+      scaredRadius: 0.55,
+      bodyOffset: 0.08,
+      size: 0.34 + random() * 0.08,
+      bodyColor: '#a7b47b',
+      shellColor: index % 2 ? '#8e7658' : '#a2865f',
+      activeRadius: 48,
+      rangeCenterX: snailSpecies.centerX,
+      rangeCenterZ: snailSpecies.centerZ,
+      rangeRadius: snailSpecies.radius,
+      endemic: true,
+      rarity: 'Very rare'
+    }));
+  }
+
+  const skinkSpecies = ISLAND_ENDEMICS.find((species) => species.id === 'satellite-blue-tail-skink');
+  for (let index = 0; index < skinkSpecies.count; index += 1) {
+    push(makeGroundAnimal(random, 'islet-skink', heightAt, {
+      centerX: skinkSpecies.centerX,
+      centerZ: skinkSpecies.centerZ,
+      radius: skinkSpecies.radius,
+      minHeight: skinkSpecies.minHeight,
+      maxHeight: skinkSpecies.maxHeight,
+      maxSlope: skinkSpecies.maxSlope,
+      biomes: skinkSpecies.biomes,
+      seed,
+      ponds: freshwater
+    }, {
+      speed: 0.88,
+      wanderRadius: 2.4,
+      scaredRadius: 4,
+      bodyOffset: 0.14,
+      size: 0.62 + random() * 0.13,
+      bodyColor: '#759365',
+      activeRadius: 72,
+      rangeCenterX: skinkSpecies.centerX,
+      rangeCenterZ: skinkSpecies.centerZ,
+      rangeRadius: skinkSpecies.radius,
+      endemic: true,
+      rarity: 'Rare'
     }));
   }
 
@@ -397,7 +539,7 @@ export function createHabitatPopulation({
     }));
   }
 
-  return { animals, flowers, ponds: freshwater, perches, elapsed: 0 };
+  return { animals, flowers, plants: endemicPlants, ponds: freshwater, perches, elapsed: 0 };
 }
 
 function chooseGroundTarget(animal, heightAt, seed, ponds) {
@@ -407,6 +549,8 @@ function chooseGroundTarget(animal, heightAt, seed, ponds) {
     const distance = Math.sqrt(random()) * animal.wanderRadius;
     const x = animal.homeX + Math.cos(angle) * distance;
     const z = animal.homeZ + Math.sin(angle) * distance;
+    if (Number.isFinite(animal.rangeRadius)
+      && Math.hypot(x - animal.rangeCenterX, z - animal.rangeCenterZ) > animal.rangeRadius) continue;
     if (insidePond(x, z, ponds, 0.7)) continue;
     const point = isDryGround(x, z, heightAt, { minHeight: 0.55, maxHeight: 46, maxSlope: 1.9, seed });
     if (point) return point;
@@ -423,7 +567,9 @@ function stepGroundAnimal(animal, dt, { heightAt, player, seed, ponds, peaceful 
       const x = animal.x + flee.velocity.x * scale;
       const z = animal.z + flee.velocity.z * scale;
       const ground = isDryGround(x, z, heightAt, { minHeight: 0.55, maxHeight: 46, maxSlope: 2.2, seed });
-      if (ground && !insidePond(x, z, ponds, 0.5)) {
+      const inEndemicRange = !Number.isFinite(animal.rangeRadius)
+        || Math.hypot(x - animal.rangeCenterX, z - animal.rangeCenterZ) <= animal.rangeRadius;
+      if (ground && inEndemicRange && !insidePond(x, z, ponds, 0.5)) {
         animal.x = x;
         animal.y = ground.y + animal.bodyOffset;
         animal.z = z;
@@ -581,7 +727,7 @@ export function advanceHabitatPopulation(population, dt, {
   stepButterflies(population.animals, population, time, heightAt);
   stepPondAnimals(population.animals, population, time);
   for (const animal of population.animals) {
-    if (['chicken', 'gecko', 'crab'].includes(animal.species)) stepGroundAnimal(animal, step, context);
+    if (['chicken', 'gecko', 'islet-skink', 'tree-snail', 'crab'].includes(animal.species)) stepGroundAnimal(animal, step, context);
   }
   stepBoars(population.animals, step, context);
   return population;

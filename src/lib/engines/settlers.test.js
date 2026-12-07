@@ -7,14 +7,14 @@ const SEED = 41041;
 
 test('island settlers form three named clans with one styled elder in each', () => {
   assert.equal(ISLAND_CLANS.length, 3);
-  assert.equal(ISLAND_SETTLERS.length, 9);
+  assert.equal(ISLAND_SETTLERS.length, 15);
   assert.equal(new Set(ISLAND_SETTLERS.map((settler) => settler.id)).size, ISLAND_SETTLERS.length);
   assert.equal(new Set(ISLAND_SETTLERS.map((settler) => settler.bodyTint)).size, ISLAND_SETTLERS.length, 'every settler has a distinct palette');
   for (const clan of ISLAND_CLANS) {
     const members = ISLAND_SETTLERS.filter((settler) => settler.clanId === clan.id);
-    assert.equal(members.length, 3);
-    assert.equal(new Set(members.map((settler) => settler.householdId)).size, 3, 'each resident belongs to a distinct household');
-    assert.ok(members.every((settler) => settler.householdId.startsWith(`${clan.id}-household-`) && settler.familyRole), 'each household has a named resident role');
+    assert.equal(members.length, 5);
+    assert.equal(new Set(members.map((settler) => settler.householdId)).size, 3, 'extended families share three household dwellings');
+    assert.ok(members.every((settler) => settler.householdId.startsWith(`${clan.id}-household-`) && settler.familyRole), 'each resident has a named household role');
     assert.equal(members.filter((settler) => settler.elder).length, 1);
     const elder = members.find((settler) => settler.elder);
     assert.equal(elder.wearsHat, true);

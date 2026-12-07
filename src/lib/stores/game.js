@@ -33,6 +33,8 @@ const initialState = {
   fire: { lit: false, fuelKg: 0, greenFuelKg: 0, temperature: 20, smoke: 0, embers: 0, ignition: 'none', sheltered: false },
   built: [],
   raft: { built: false, launched: false, seaworthy: false, x: 0, y: 0, z: 0, speed: 0, distance: 0, heading: 0, sailTrim: 0.5, hull: 100, aboard: false },
+  rowboat: { x: 4.2, y: 0, z: 241, speed: 0, heading: 0, distance: 7.3, aboard: false, moored: true },
+  ferry: { status: 'docked', currentDockId: 'south-shoal-harbor', destinationName: 'Satellite-islet Landing', toDockId: 'satellite-islet-landing', currentDockName: 'South Shoal Harbor', secondsToDeparture: 8, secondsToArrival: null, passengersAboard: 0, ferrymen: 2, playerAboard: false, playerDestinationId: null },
   navigation: { track: { x: 0, z: 0, distance: 0, error: 0 }, starFix: null, course: null },
   signal: { active: false, mirrorAligned: false, lastWindow: -1, attempts: 0, flash: false, lastDetection: null },
   ecology: { fish: 180, crab: 86, boar: 28, bird: 72, shark: 8, plants: 0.75, day: 1 },
