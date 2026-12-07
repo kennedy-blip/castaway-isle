@@ -7,6 +7,12 @@
   <meta property="og:description" content="How Castaway Isle stores local saves and handles optional cloud features." />
   <meta property="og:url" content="https://castaway-isle.vercel.app/privacy" />
   <meta property="og:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
+  <meta property="og:image:alt" content="A survivor facing the tropical island at dawn." />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Privacy · Castaway Isle" />
+  <meta name="twitter:description" content="Learn what stays on your device and how Castaway Isle handles optional cloud saves, public scores, and analytics." />
+  <meta name="twitter:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
+  <meta name="twitter:image:alt" content="A survivor facing the tropical island at dawn." />
 </svelte:head>
 
 <main class="policy-page" lang="en">

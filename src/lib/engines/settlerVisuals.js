@@ -10,6 +10,12 @@ function tintMaterial(source, tint, cache) {
   const key = `${source.uuid}:${tint}`;
   if (!cache.has(key)) {
     const material = source.clone();
+    // Three copies userData but not shader hooks when cloning materials. Clear the
+    // installer guards so the caller can attach fresh CSM and stylized hooks.
+    material.userData ||= {};
+    delete material.userData.castawayCsmShadows;
+    delete material.userData.castawayStylizedShading;
+    delete material.userData.castawayHighlightUniform;
     material.color.multiply(new THREE.Color(tint));
     cache.set(key, material);
   }

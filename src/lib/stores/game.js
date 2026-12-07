@@ -5,7 +5,7 @@ import { DEFAULT_COMPANION } from '../engines/companionAI.js';
 import { HARBOR_PLAYER_START } from '../engines/harborFerry.js';
 
 export const gameController = writable(null);
-export const performanceState = writable({ fps: 0, frameTime: 0, frameTimePeak: 0, drawCalls: 0, triangles: 0, instancedMeshes: 0, batchedInstances: 0, availableResources: 0, visibleSettlers: 0, gpuGeometries: 0, gpuTextures: 0, gpuPrograms: 0, heap: null, quality: 'balanced' });
+export const performanceState = writable({ fps: 0, frameTime: 0, frameTimePeak: 0, drawCalls: 0, triangles: 0, instancedMeshes: 0, batchedInstances: 0, availableResources: 0, visibleSettlers: 0, gpuGeometries: 0, gpuTextures: 0, gpuPrograms: 0, shadowCascades: 0, shadowMapSize: 0, postMsaaSamples: 0, bloomLevels: 0, heap: null, quality: 'balanced' });
 export function setGameController(controller) { gameController.set(controller); }
 
 const initialState = {

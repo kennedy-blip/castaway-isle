@@ -507,6 +507,12 @@ export function getOnboardingSnapshot(state = {}) {
   };
 }
 
+/** Keep travel prompts secondary until the player has completed onboarding steps one and two. */
+export function travelPromptUnlocked(state = {}) {
+  const completed = new Set(getOnboardingSnapshot(state).missions.filter((mission) => mission.completed).map((mission) => mission.id));
+  return completed.has('first-gather') && completed.has('first-craft');
+}
+
 export function getActivePlaySeconds(state = {}, now = Date.now()) {
   const progress = normalizeRetentionState(state?.retention);
   const running = progress.currentSession ? Math.max(0, (now - progress.currentSession.startedAt) / 1000) : 0;

@@ -10,6 +10,7 @@
   <meta name="twitter:title" content="Castaway Isle · Free browser demo" />
   <meta name="twitter:description" content="No account required. Start on the shore, learn to survive, and uncover the island's story." />
   <meta name="twitter:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
+  <meta name="twitter:image:alt" content="A survivor facing the tropical island at dawn." />
   <link rel="canonical" href="https://castaway-isle.vercel.app/demo" />
 </svelte:head>
 

@@ -13,6 +13,18 @@ export function postEffectScaleForQuality(quality = 'balanced') {
   return 0.82;
 }
 
+export function bloomLevelsForQuality(quality = 'balanced') {
+  if (quality === 'high') return 3;
+  if (quality === 'eco') return 0;
+  return 2;
+}
+
+export function multisampleSamplesForQuality(quality = 'balanced', maxSamples = 0) {
+  const requested = quality === 'high' ? 4 : quality === 'eco' ? 0 : 2;
+  const supported = Math.max(0, Math.floor(Number(maxSamples) || 0));
+  return Math.min(requested, supported);
+}
+
 export function createQualityGovernor({ onChange = () => {}, quality = 'balanced' } = {}) {
   let overBudgetFor = 0;
   let underBudgetFor = 0;
@@ -39,13 +51,70 @@ export function createQualityGovernor({ onChange = () => {}, quality = 'balanced
   };
 }
 
-export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
+function makeFullscreenVertexShader() {
+  return `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }
+  `;
+}
+
+function createBloomDownsampleMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      tInput: { value: null },
+      uTexel: { value: new THREE.Vector2(1, 1) },
+      uThreshold: { value: 0.72 },
+      uSoftKnee: { value: 0.22 },
+      uExtract: { value: 0 }
+    },
+    vertexShader: makeFullscreenVertexShader(),
+    fragmentShader: `
+      uniform sampler2D tInput;
+      uniform vec2 uTexel;
+      uniform float uThreshold;
+      uniform float uSoftKnee;
+      uniform float uExtract;
+      varying vec2 vUv;
+
+      void main() {
+        vec2 stepSize = uTexel * 1.25;
+        vec3 color = texture2D(tInput, vUv).rgb * 0.20;
+        color += texture2D(tInput, vUv + vec2(stepSize.x, 0.0)).rgb * 0.12;
+        color += texture2D(tInput, vUv - vec2(stepSize.x, 0.0)).rgb * 0.12;
+        color += texture2D(tInput, vUv + vec2(0.0, stepSize.y)).rgb * 0.12;
+        color += texture2D(tInput, vUv - vec2(0.0, stepSize.y)).rgb * 0.12;
+        color += texture2D(tInput, vUv + stepSize).rgb * 0.08;
+        color += texture2D(tInput, vUv - stepSize).rgb * 0.08;
+        color += texture2D(tInput, vUv + vec2(stepSize.x, -stepSize.y)).rgb * 0.08;
+        color += texture2D(tInput, vUv + vec2(-stepSize.x, stepSize.y)).rgb * 0.08;
+
+        if (uExtract > 0.5) {
+          float brightness = max(max(color.r, color.g), color.b);
+          float soft = clamp((brightness - uThreshold + uSoftKnee) / (2.0 * uSoftKnee), 0.0, 1.0);
+          soft = soft * soft * uSoftKnee;
+          float contribution = max(brightness - uThreshold, soft) / max(brightness, 0.0001);
+          color *= contribution;
+        }
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false
+  });
+}
+
+export function createPostProcessor(renderer, { bloomLayer = 1, quality = 'balanced' } = {}) {
   const target = new THREE.WebGLRenderTarget(1, 1, {
     minFilter: THREE.LinearFilter,
     magFilter: THREE.LinearFilter,
     format: THREE.RGBAFormat,
     depthBuffer: true,
-    stencilBuffer: false
+    stencilBuffer: false,
+    samples: multisampleSamplesForQuality(quality, renderer.capabilities?.maxSamples ?? 0)
   });
   target.texture.colorSpace = THREE.LinearSRGBColorSpace;
   target.depthTexture = new THREE.DepthTexture(1, 1, THREE.UnsignedIntType);
@@ -61,15 +130,28 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
     stencilBuffer: false
   });
   bloomTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
+  const bloomPyramid = [0.25, 0.125, 0.0625].map((scale) => {
+    const renderTarget = new THREE.WebGLRenderTarget(1, 1, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      format: THREE.RGBAFormat,
+      depthBuffer: false,
+      stencilBuffer: false
+    });
+    renderTarget.texture.colorSpace = THREE.LinearSRGBColorSpace;
+    return { scale, target: renderTarget };
+  });
 
   const material = new THREE.ShaderMaterial({
     uniforms: {
       tDiffuse: { value: target.texture },
-      tBloom: { value: bloomTarget.texture },
+      tBloomQuarter: { value: bloomPyramid[0].target.texture },
+      tBloomEighth: { value: bloomPyramid[1].target.texture },
+      tBloomSixteenth: { value: bloomPyramid[2].target.texture },
       tDepth: { value: target.depthTexture },
       uResolution: { value: new THREE.Vector2(1, 1) },
-      uBloomTexel: { value: new THREE.Vector2(1, 1) },
       uBloomStrength: { value: 0.18 },
+      uBloomLevels: { value: bloomLevelsForQuality(quality) },
       uOutlineStrength: { value: 0.18 },
       uWarmth: { value: 0 },
       uCoolness: { value: 0 },
@@ -78,20 +160,16 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
       uMotionBlur: { value: 0 },
       uMotionVector: { value: new THREE.Vector2(0, 0) }
     },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = vec4(position.xy, 0.0, 1.0);
-      }
-    `,
+    vertexShader: makeFullscreenVertexShader(),
     fragmentShader: `
       uniform sampler2D tDiffuse;
-      uniform sampler2D tBloom;
+      uniform sampler2D tBloomQuarter;
+      uniform sampler2D tBloomEighth;
+      uniform sampler2D tBloomSixteenth;
       uniform sampler2D tDepth;
       uniform vec2 uResolution;
-      uniform vec2 uBloomTexel;
       uniform float uBloomStrength;
+      uniform float uBloomLevels;
       uniform float uOutlineStrength;
       uniform float uWarmth;
       uniform float uCoolness;
@@ -103,17 +181,10 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
 
       void main() {
         vec3 bloom = vec3(0.0);
-        if (uBloomStrength > 0.0) {
-          vec2 bloomStep = uBloomTexel * 1.35;
-          bloom = texture2D(tBloom, vUv).rgb * 0.20;
-          bloom += texture2D(tBloom, vUv + vec2(bloomStep.x, 0.0)).rgb * 0.12;
-          bloom += texture2D(tBloom, vUv - vec2(bloomStep.x, 0.0)).rgb * 0.12;
-          bloom += texture2D(tBloom, vUv + vec2(0.0, bloomStep.y)).rgb * 0.12;
-          bloom += texture2D(tBloom, vUv - vec2(0.0, bloomStep.y)).rgb * 0.12;
-          bloom += texture2D(tBloom, vUv + bloomStep).rgb * 0.08;
-          bloom += texture2D(tBloom, vUv - bloomStep).rgb * 0.08;
-          bloom += texture2D(tBloom, vUv + vec2(bloomStep.x, -bloomStep.y)).rgb * 0.08;
-          bloom += texture2D(tBloom, vUv + vec2(-bloomStep.x, bloomStep.y)).rgb * 0.08;
+        if (uBloomStrength > 0.0 && uBloomLevels > 0.5) {
+          bloom = texture2D(tBloomQuarter, vUv).rgb;
+          if (uBloomLevels > 1.5) bloom = bloom * 0.68 + texture2D(tBloomEighth, vUv).rgb * 0.32;
+          if (uBloomLevels > 2.5) bloom = bloom * 0.80 + texture2D(tBloomSixteenth, vUv).rgb * 0.20;
         }
 
         vec3 sharp = texture2D(tDiffuse, vUv).rgb;
@@ -148,36 +219,76 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
         vec3 amber = color * vec3(1.08, 0.76, 0.48) + vec3(0.018, 0.006, 0.0);
         color = mix(color, amber, uNightGrade);
         gl_FragColor = vec4(color, texture2D(tDiffuse, vUv).a);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
     `,
     depthTest: false,
     depthWrite: false,
-    toneMapped: false
+    toneMapped: true
   });
 
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
+  const bloomMaterial = createBloomDownsampleMaterial();
+  const fullscreenGeometry = new THREE.PlaneGeometry(2, 2);
+  const quad = new THREE.Mesh(fullscreenGeometry, material);
   const scene = new THREE.Scene();
   scene.add(quad);
+  const bloomQuad = new THREE.Mesh(fullscreenGeometry, bloomMaterial);
+  const bloomScene = new THREE.Scene();
+  bloomScene.add(bloomQuad);
   const camera = new THREE.Camera();
   let width = 1;
   let height = 1;
   let pixelWidth = 1;
   let pixelHeight = 1;
+  let currentQuality = quality;
+  let currentSamples = target.samples;
+  let pixelRatioScale = 1;
   const blackBackground = new THREE.Color(0x000000);
 
+  function resizeTargets() {
+    pixelWidth = Math.max(1, Math.round(width * pixelRatioScale));
+    pixelHeight = Math.max(1, Math.round(height * pixelRatioScale));
+    target.setSize(pixelWidth, pixelHeight);
+    const levels = bloomLevelsForQuality(currentQuality);
+    const bloomWidth = levels > 0 ? Math.max(1, Math.round(pixelWidth * 0.5)) : 1;
+    const bloomHeight = levels > 0 ? Math.max(1, Math.round(pixelHeight * 0.5)) : 1;
+    bloomTarget.setSize(bloomWidth, bloomHeight);
+    for (let index = 0; index < bloomPyramid.length; index += 1) {
+      const level = bloomPyramid[index];
+      const active = index < levels;
+      level.target.setSize(
+        active ? Math.max(1, Math.round(pixelWidth * level.scale)) : 1,
+        active ? Math.max(1, Math.round(pixelHeight * level.scale)) : 1
+      );
+    }
+    material.uniforms.uResolution.value.set(pixelWidth, pixelHeight);
+  }
+
+  function setQuality(nextQuality = 'balanced') {
+    if (!['high', 'balanced', 'eco'].includes(nextQuality)) nextQuality = 'balanced';
+    const nextSamples = multisampleSamplesForQuality(nextQuality, renderer.capabilities?.maxSamples ?? 0);
+    if (target.samples !== nextSamples) {
+      target.dispose();
+      target.samples = nextSamples;
+    }
+    currentSamples = nextSamples;
+    currentQuality = nextQuality;
+    material.uniforms.uBloomLevels.value = bloomLevelsForQuality(nextQuality);
+    resizeTargets();
+    return { quality: currentQuality, samples: currentSamples, bloomLevels: bloomLevelsForQuality(currentQuality) };
+  }
+
   return {
+    setQuality,
     setSize(nextWidth, nextHeight, scale = 1) {
       width = Math.max(1, Math.round(nextWidth));
       height = Math.max(1, Math.round(nextHeight));
-      pixelWidth = Math.max(1, Math.round(width * scale));
-      pixelHeight = Math.max(1, Math.round(height * scale));
-      target.setSize(pixelWidth, pixelHeight);
-      bloomTarget.setSize(Math.max(1, Math.round(pixelWidth * 0.5)), Math.max(1, Math.round(pixelHeight * 0.5)));
-      material.uniforms.uResolution.value.set(pixelWidth, pixelHeight);
-      material.uniforms.uBloomTexel.value.set(1 / bloomTarget.width, 1 / bloomTarget.height);
+      pixelRatioScale = Math.max(0.1, Number(scale) || 1);
+      resizeTargets();
     },
-    render(worldScene, worldCamera, lighting = {}, theme = 'obsidian', quality = 'balanced', motion = {}) {
+    render(worldScene, worldCamera, lighting = {}, theme = 'obsidian', quality = currentQuality, motion = {}) {
+      if (quality !== currentQuality) setQuality(quality);
       const uniforms = material.uniforms;
       const motionVector = motion.vector || {};
       uniforms.uMotionBlur.value = clamp(Number(motion.strength) || 0, 0, 0.85);
@@ -199,7 +310,8 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
       renderer.clear(true, true, true);
       renderer.render(worldScene, worldCamera);
 
-      if (uniforms.uBloomStrength.value > 0) {
+      const levelCount = bloomLevelsForQuality(quality);
+      if (uniforms.uBloomStrength.value > 0 && levelCount > 0) {
         try {
           worldScene.background = blackBackground;
           worldCamera.layers.set(bloomLayer);
@@ -211,6 +323,22 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
           worldCamera.layers.mask = originalLayerMask;
           renderer.setRenderTarget(null);
         }
+
+        let previousTarget = bloomTarget;
+        try {
+          for (let index = 0; index < levelCount; index += 1) {
+            const level = bloomPyramid[index];
+            bloomMaterial.uniforms.tInput.value = previousTarget.texture;
+            bloomMaterial.uniforms.uTexel.value.set(1 / previousTarget.width, 1 / previousTarget.height);
+            bloomMaterial.uniforms.uExtract.value = index === 0 ? 1 : 0;
+            renderer.setRenderTarget(level.target);
+            renderer.clear(true, false, false);
+            renderer.render(bloomScene, camera);
+            previousTarget = level.target;
+          }
+        } finally {
+          renderer.setRenderTarget(null);
+        }
       }
 
       renderer.setRenderTarget(null);
@@ -219,10 +347,19 @@ export function createPostProcessor(renderer, { bloomLayer = 1 } = {}) {
     dispose() {
       target.dispose();
       bloomTarget.dispose();
+      for (const level of bloomPyramid) level.target.dispose();
       material.dispose();
-      quad.geometry.dispose();
+      bloomMaterial.dispose();
+      fullscreenGeometry.dispose();
     },
     get size() { return { width, height, pixelWidth, pixelHeight }; },
+    get bloomTargetSizes() {
+      return {
+        scene: { width: bloomTarget.width, height: bloomTarget.height },
+        pyramid: bloomPyramid.map(({ target: levelTarget }) => ({ width: levelTarget.width, height: levelTarget.height }))
+      };
+    },
+    get quality() { return { quality: currentQuality, samples: currentSamples, bloomLevels: bloomLevelsForQuality(currentQuality) }; },
     get motion() {
       return {
         strength: material.uniforms.uMotionBlur.value,

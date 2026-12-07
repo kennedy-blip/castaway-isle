@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { firstPersonCameraPose, keepCameraAboveGround, terrainSafeCameraPosition } from './cameraRig.js';
+import * as THREE from 'three';
+import { firstPersonCameraPose, geometrySafeCameraPosition, keepCameraAboveGround, pushCameraOutOfGeometry, terrainSafeCameraPosition, terrainSafeFirstPersonCameraPose } from './cameraRig.js';
 
 test('terrain-safe camera keeps the requested position over clear ground', () => {
   const target = { x: 0, y: 2, z: 0 };
@@ -21,6 +22,62 @@ test('camera boom pulls in before an intervening ridge and the final camera stay
     assert.ok(y >= hill(x) + 0.55 - 1e-9, `camera line clears terrain at x=${x}`);
   }
   assert.deepEqual(keepCameraAboveGround({ x: 2, y: 0.2, z: 1 }, () => 3), { x: 2, y: 3.55, z: 1 });
+});
+
+test('geometry-safe camera booms pull in before solid meshes and push near-field clipping clear', () => {
+  const wall = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 2, 0.1),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  wall.updateMatrixWorld(true);
+  const raycaster = new THREE.Raycaster();
+  const safe = geometrySafeCameraPosition({ x: 0, y: 0, z: 2 }, { x: 0, y: 0, z: -2 }, raycaster, [wall], { clearance: 0.2 });
+  assert.ok(safe.z > 0.05, 'the camera boom stops on the near side of the wall');
+
+  const solid = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 2, 2),
+    new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })
+  );
+  solid.updateMatrixWorld(true);
+  const pushed = pushCameraOutOfGeometry({ x: 0, y: 0, z: 0.95 }, raycaster, [solid], { radius: 0.15 });
+  assert.ok(pushed.z > 1.14, 'a first-person camera inside a mesh is pushed beyond its surface');
+  wall.geometry.dispose();
+  wall.material.dispose();
+  solid.geometry.dispose();
+  solid.material.dispose();
+});
+
+test('camera collision helpers restore raycaster near/far limits when a mesh query fails', () => {
+  const raycaster = new THREE.Raycaster();
+  raycaster.near = 0.3;
+  raycaster.far = 80;
+  raycaster.intersectObjects = () => { throw new Error('synthetic raycast failure'); };
+
+  assert.throws(
+    () => geometrySafeCameraPosition({ x: 0, y: 1, z: 2 }, { x: 0, y: 1, z: -2 }, raycaster, [{}]),
+    /synthetic raycast failure/
+  );
+  assert.equal(raycaster.near, 0.3);
+  assert.equal(raycaster.far, 80);
+  assert.throws(
+    () => pushCameraOutOfGeometry({ x: 0, y: 1, z: 0 }, raycaster, [{}]),
+    /synthetic raycast failure/
+  );
+  assert.equal(raycaster.near, 0.3);
+  assert.equal(raycaster.far, 80);
+});
+
+test('terrain-safe first-person pose recovers stale on-foot heights without lifting swimmers or airborne players', () => {
+  const heightAt = () => 5;
+  const staleOnFoot = terrainSafeFirstPersonCameraPose({ x: 0, y: -3, z: 0, swimming: false }, 0, -0.13, heightAt);
+  assert.equal(staleOnFoot.target.y, 5 + 1.57);
+  assert.ok(staleOnFoot.position.y > 5 + 0.48, 'the eye remains clear of the terrain');
+
+  const airborne = terrainSafeFirstPersonCameraPose({ x: 0, y: 7, z: 0, swimming: false }, 0, 0, heightAt);
+  assert.equal(airborne.target.y, 7 + 1.57, 'a valid airborne save keeps its higher player height');
+
+  const swimmer = terrainSafeFirstPersonCameraPose({ x: 0, y: -3, z: 0, swimming: true }, 0, 0, heightAt);
+  assert.equal(swimmer.target.y, -3 + 1.57, 'underwater movement remains terrain-independent');
 });
 
 test('first-person camera pose keeps eye height, yaw, pitch and terrain clearance consistent', () => {

@@ -4,16 +4,17 @@ import * as THREE from 'three';
 import { createTerrain, createTerrainGeometry, terrainSurfaceHeightAt } from './terrain.js';
 import { islandHeightAt } from './noise.js';
 
-test('terrain detail maps are tiled, color-managed and paired with a normal map', (t) => {
+test('terrain detail maps are tiled, color-managed and paired with normal and roughness maps', (t) => {
   const terrain = createTerrain(41041);
   t.after(() => {
     terrain.geometry.dispose();
     terrain.material.map.dispose();
     terrain.material.normalMap.dispose();
+    terrain.material.roughnessMap.dispose();
     terrain.material.dispose();
   });
 
-  const { map, normalMap } = terrain.material;
+  const { map, normalMap, roughnessMap } = terrain.material;
   assert.equal(map.image.width, 256);
   assert.equal(map.image.height, 256);
   assert.equal(map.colorSpace, THREE.SRGBColorSpace);
@@ -22,6 +23,9 @@ test('terrain detail maps are tiled, color-managed and paired with a normal map'
   assert.equal(map.minFilter, THREE.LinearMipmapLinearFilter);
   assert.equal(normalMap.colorSpace, THREE.NoColorSpace);
   assert.equal(normalMap.wrapS, THREE.RepeatWrapping);
+  assert.equal(roughnessMap.colorSpace, THREE.NoColorSpace);
+  assert.equal(roughnessMap.wrapS, THREE.RepeatWrapping);
+  assert.equal(terrain.material.roughness, 0.94);
   assert.deepEqual(terrain.material.normalScale.toArray(), [0.12, 0.12]);
   assert.ok(terrain.geometry.attributes.color.count === terrain.geometry.attributes.position.count);
   assert.ok(new Set(map.image.data.filter((_, index) => index % 4 === 0)).size > 8, 'procedural albedo includes surface variation');

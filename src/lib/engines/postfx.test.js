@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { createPostProcessor, createQualityGovernor, postEffectScaleForQuality, renderScaleForQuality } from './postfx.js';
+import { bloomLevelsForQuality, createPostProcessor, createQualityGovernor, multisampleSamplesForQuality, postEffectScaleForQuality, renderScaleForQuality } from './postfx.js';
 
-function makeRendererStub({ throwOnBloom = false, worldScene } = {}) {
+function makeRendererStub({ throwOnBloom = false, worldScene, maxSamples = 0 } = {}) {
   const calls = [];
   let currentTarget = null;
   return {
     calls,
+    capabilities: { maxSamples },
     setRenderTarget(target) { currentTarget = target; },
     clear() {},
     render(scene, camera) {
@@ -31,9 +32,36 @@ test('render quality tiers scale the world and gate expensive post effects', () 
   assert.equal(postEffectScaleForQuality('high'), 1);
   assert.equal(postEffectScaleForQuality('balanced'), 0.82);
   assert.equal(postEffectScaleForQuality('eco'), 0);
+  assert.equal(bloomLevelsForQuality('high'), 3);
+  assert.equal(bloomLevelsForQuality('balanced'), 2);
+  assert.equal(bloomLevelsForQuality('eco'), 0);
+  assert.equal(multisampleSamplesForQuality('high', 8), 4);
+  assert.equal(multisampleSamplesForQuality('balanced', 8), 2);
+  assert.equal(multisampleSamplesForQuality('eco', 8), 0);
+  assert.equal(multisampleSamplesForQuality('high', 1), 1, 'MSAA is capped to the device limit');
 });
 
-test('balanced post-processing draws selective bloom at half resolution and restores scene state', () => {
+test('post target MSAA and the bloom budget follow high, balanced, and eco tiers', () => {
+  const renderer = makeRendererStub({ maxSamples: 4 });
+  const postFx = createPostProcessor(renderer, { quality: 'balanced' });
+  postFx.setSize(400, 200, 1);
+  assert.deepEqual(postFx.quality, { quality: 'balanced', samples: 2, bloomLevels: 2 });
+  assert.deepEqual(postFx.setQuality('high'), { quality: 'high', samples: 4, bloomLevels: 3 });
+  assert.deepEqual(postFx.bloomTargetSizes, {
+    scene: { width: 200, height: 100 },
+    pyramid: [{ width: 100, height: 50 }, { width: 50, height: 25 }, { width: 25, height: 13 }]
+  });
+  assert.deepEqual(postFx.setQuality('eco'), { quality: 'eco', samples: 0, bloomLevels: 0 });
+  assert.deepEqual(postFx.bloomTargetSizes, {
+    scene: { width: 1, height: 1 },
+    pyramid: [{ width: 1, height: 1 }, { width: 1, height: 1 }, { width: 1, height: 1 }]
+  }, 'eco releases full-size bloom targets and keeps only 1×1 placeholders');
+  assert.deepEqual(postFx.setQuality('balanced'), { quality: 'balanced', samples: 2, bloomLevels: 2 });
+  assert.deepEqual(postFx.bloomTargetSizes.pyramid[2], { width: 1, height: 1 }, 'balanced leaves the unused sixteenth-resolution target minimal');
+  postFx.dispose();
+});
+
+test('balanced post-processing draws a selective multiscale bloom pyramid and restores scene state', () => {
   const worldScene = new THREE.Scene();
   const renderer = makeRendererStub({ worldScene });
   const postFx = createPostProcessor(renderer, { bloomLayer: 1 });
@@ -46,14 +74,16 @@ test('balanced post-processing draws selective bloom at half resolution and rest
   assert.deepEqual(postFx.size, { width: 320, height: 180, pixelWidth: 160, pixelHeight: 90 });
   postFx.render(worldScene, camera, { bloomStrength: 0.2, outlineStrength: 0.18 }, 'obsidian', 'balanced');
 
-  assert.equal(renderer.calls.length, 3, 'world, bloom-layer, and fullscreen passes run');
+  assert.equal(renderer.calls.length, 5, 'world, selective bloom, two downsample levels, and fullscreen passes run');
   assert.equal(renderer.calls[0].target.width, 160);
   assert.equal(renderer.calls[1].target.width, 80);
   assert.equal(renderer.calls[1].layerMask, 1 << 1);
   assert.notEqual(renderer.calls[1].background, initialBackground);
+  assert.equal(renderer.calls[2].target.width, 40);
+  assert.equal(renderer.calls[3].target.width, 20);
   assert.equal(camera.layers.mask, initialMask);
   assert.equal(worldScene.background, initialBackground);
-  assert.notEqual(renderer.calls[2].scene, worldScene);
+  assert.notEqual(renderer.calls[4].scene, worldScene);
   postFx.dispose();
 });
 

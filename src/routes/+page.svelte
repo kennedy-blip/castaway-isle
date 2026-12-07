@@ -278,7 +278,7 @@
 </script>
 
 <svelte:head>
-  <title>Castaway Isle — Island Survival</title>
+  <title>Castaway Isle — A Living Island Survival Adventure</title>
   <meta name="description" content="Wake on an uncharted island. Survive, explore and find your way home." />
   <link rel="canonical" href="https://castaway-isle.vercel.app/" />
   <meta property="og:title" content="Castaway Isle — A Living Island Survival Adventure" />
@@ -286,9 +286,11 @@
   <meta property="og:url" content="https://castaway-isle.vercel.app/" />
   <meta property="og:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
   <meta property="og:image:alt" content="A castaway on a tropical island at dawn, looking out across the turquoise ocean." />
+  <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Castaway Isle — A Living Island Survival Adventure" />
   <meta name="twitter:description" content="Explore a living island, build a camp, meet its clans, and write your own survival story." />
   <meta name="twitter:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
+  <meta name="twitter:image:alt" content="A castaway on a tropical island at dawn, looking out across the turquoise ocean." />
 </svelte:head>
 
 <main class:loaded={$gameState.gameReady} class:motion-ready={$gameState.gameReady} class:reduce-flashes={$settings.reduceFlashes || $settings.reducedMotion} class="game-world" aria-label="Castaway Isle game" on:mousemove={setLight} on:touchstart|nonpassive={trackTouchStart} on:touchmove|nonpassive={trackTouchMove} on:touchend={trackTouchEnd}>
