@@ -69,7 +69,7 @@ test('manifest icons exist at install sizes and a separate maskable size', () =>
   assert.ok(text('src/app.html').includes('/apple-touch-icon.png'));
 });
 
-test('Vercel and desktop CSPs support the human glTF assets without broad eval or cloud access', () => {
+test('hosted web builds allow Home Beacon telemetry while desktop and game-cloud access stay isolated', () => {
   const config = JSON.parse(text('vercel.json'));
   const headerValue = (source, key) => config.headers.find((rule) => rule.source === source)?.headers.find((header) => header.key === key)?.value;
   const directive = (policy, name) => policy.split(';').map((part) => part.trim()).find((part) => part.startsWith(`${name} `)) || '';
@@ -81,16 +81,28 @@ test('Vercel and desktop CSPs support the human glTF assets without broad eval o
   const vercelScriptSrc = directive(csp, 'script-src');
   assert.ok(vercelScriptSrc.includes("'wasm-unsafe-eval'"), 'allow the Meshopt WASM decoder without enabling JavaScript eval');
   assert.ok(vercelScriptSrc.includes('https://vercel.live'), 'allow the Vercel feedback script');
+  assert.ok(vercelScriptSrc.includes('https://home-beacon.vercel.app'), 'allow the requested Home Beacon client');
   assert.equal(vercelScriptSrc.includes("'unsafe-eval'"), false);
   const vercelConnectSrc = directive(csp, 'connect-src');
   assert.ok(vercelConnectSrc.includes("'self'"));
   assert.ok(vercelConnectSrc.includes('blob:'), 'GLTFLoader fetches its embedded texture from a blob URL');
   assert.ok(vercelConnectSrc.includes('https://vercel.live'), 'allow the Vercel feedback client connections');
+  assert.ok(vercelConnectSrc.includes('https://suaukmetnxjciwmejofj.supabase.co'), 'allow only the Supabase project supplied for Home Beacon');
+  assert.equal(vercelConnectSrc.includes('https://*.supabase.co'), false, 'do not allow a wildcard Supabase origin');
   const vercelFrameSrc = directive(csp, 'frame-src');
   assert.ok(vercelFrameSrc.includes("'self'"), 'preserve same-origin frames');
   assert.ok(vercelFrameSrc.includes('https://vercel.live'), 'allow Vercel feedback frames');
-  assert.equal(csp.includes('supabase.co'), false, 'allow only a confirmed Supabase project origin before enabling cloud access');
+  assert.equal(csp.includes('https://*.supabase.co'), false, 'keep the Supabase allowlist project-specific');
   assert.equal(csp.includes('wss:'), false, 'allow WebSockets only when a configured feature requires them');
+  const layout = text('src/routes/+layout.svelte');
+  for (const value of [
+    'https://home-beacon.vercel.app/home-beacon.js?v=2.2.0',
+    'data-project-id="64e0070c-837e-4a8b-9810-d5aa139fe524"',
+    'data-supabase-url="https://suaukmetnxjciwmejofj.supabase.co"',
+    'data-publishable-key="sb_publishable_nHxMdQ3LWqSOVOjxZHDWhQ_T8f0uZO-"'
+  ]) assert.ok(layout.includes(value), `Home Beacon config is missing ${value}`);
+  assert.ok(layout.includes('!__IS_DESKTOP_BUILD__ && !__IS_CAPACITOR_BUILD__'), 'only browser-hosted web builds load the Beacon');
+  assert.ok(text('src/routes/privacy/+page.svelte').includes('Home Beacon client'), 'disclose third-party website telemetry in the privacy page');
   const desktopMain = text('desktop/main.mjs');
   const desktopCspArray = desktopMain.match(/const CSP = \[([\s\S]*?)\]\.join\('; '\);/)?.[1] || '';
   const desktopCsp = [...desktopCspArray.matchAll(/"([^"]+)"/g)].map((match) => match[1]).join('; ');
@@ -101,6 +113,7 @@ test('Vercel and desktop CSPs support the human glTF assets without broad eval o
   assert.ok(desktopConnectSrc.includes("'self'"));
   assert.ok(desktopConnectSrc.includes('blob:'));
   assert.equal(desktopMain.includes('vercel.live'), false, 'desktop does not need the Vercel feedback origin');
+  assert.equal(desktopMain.includes('home-beacon.vercel.app'), false, 'desktop does not load the hosted-web Beacon');
   assert.equal(desktopMain.includes('supabase.co'), false);
   assert.equal(desktopMain.includes('wss:'), false);
   assert.ok(headerValue('/(.*)', 'Permissions-Policy').includes('camera=(self)'));

@@ -22,6 +22,10 @@ VITE_SUPABASE_PUBLISHABLE_KEY=<publishable-key>
 
 Cloud access is intentionally unconfigured in the current deployment until the Castaway project is confirmed. Do not reuse a project reference from another application. Before enabling the variables, allow only that confirmed project's exact HTTPS origin in the web and desktop `connect-src` CSP; do not use a wildcard for all `supabase.co` projects. Add a `wss:` source only if a confirmed feature actually uses Supabase Realtime. Rebuild and smoke-test sign-in and cloud operations with the intended project before enabling production access.
 
+## Hosted website telemetry
+
+The hosted web build loads the user-configured Home Beacon client for site telemetry. It uses the supplied Home Beacon project ID and Supabase project URL with a publishable key. The web CSP allows the Beacon script origin and only that exact Supabase HTTPS origin. This is separate from Castaway's optional game cloud, public-score, and account-linked milestone features above: it does not add game-cloud build variables, apply the Castaway migration, or enable GitHub sign-in. Desktop and Capacitor builds omit the Beacon client to preserve their offline/native behavior. Keep the Beacon's collection and retention details aligned with the service's own configuration and the public privacy page.
+
 The configured Supabase project must have GitHub OAuth enabled and allow the production callback `https://castaway-isle.vercel.app/?cloud=connected` (plus the exact local development URL if testing OAuth locally). The callback allowlist is additive; do not change the project's shared `site_url` or enable anonymous signups. If the project is shared with unrelated apps, keep all schema names namespaced and avoid changing global auth providers, JWT settings, or email defaults.
 
 The Python `/api/castaway_island` endpoint remains read-only for scores. Supabase RPCs handle score writes under an authenticated identity, explicit client consent, SQL range checks, and a per-user cooldown. The client-reported run is still not authoritative.
