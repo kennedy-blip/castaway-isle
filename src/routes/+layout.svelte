@@ -56,6 +56,15 @@
 
 <svelte:head>
   <meta name="color-scheme" content="dark light" />
+  {#if !__IS_DESKTOP_BUILD__ && !__IS_CAPACITOR_BUILD__}
+    <script
+      defer
+      src="https://home-beacon.vercel.app/home-beacon.js?v=2.2.0"
+      data-project-id="64e0070c-837e-4a8b-9810-d5aa139fe524"
+      data-supabase-url="https://suaukmetnxjciwmejofj.supabase.co"
+      data-publishable-key="sb_publishable_nHxMdQ3LWqSOVOjxZHDWhQ_T8f0uZO-"
+    ></script>
+  {/if}
 </svelte:head>
 
 <div class:phone-frame={$uiState.phoneFrame} class="app-shell">

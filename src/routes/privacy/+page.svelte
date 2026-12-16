@@ -1,16 +1,16 @@
 <svelte:head>
   <title>Privacy · Castaway Isle</title>
-  <meta name="description" content="How Castaway Isle stores local saves and handles optional cloud saves, public scores, and milestone analytics." />
+  <meta name="description" content="How Castaway Isle stores local saves and handles optional cloud features, milestone analytics, and website telemetry." />
   <meta name="robots" content="index,follow" />
   <link rel="canonical" href="https://castaway-isle.vercel.app/privacy" />
   <meta property="og:title" content="Privacy · Castaway Isle" />
-  <meta property="og:description" content="How Castaway Isle stores local saves and handles optional cloud features." />
+  <meta property="og:description" content="How Castaway Isle handles local saves, optional cloud features, milestone analytics, and third-party website telemetry." />
   <meta property="og:url" content="https://castaway-isle.vercel.app/privacy" />
   <meta property="og:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
   <meta property="og:image:alt" content="A survivor facing the tropical island at dawn." />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Privacy · Castaway Isle" />
-  <meta name="twitter:description" content="Learn what stays on your device and how Castaway Isle handles optional cloud saves, public scores, and analytics." />
+  <meta name="twitter:description" content="Learn what stays on your device and how optional cloud features, milestones, and website telemetry are handled." />
   <meta name="twitter:image" content="https://castaway-isle.vercel.app/castaway-social-preview.jpg" />
   <meta name="twitter:image:alt" content="A survivor facing the tropical island at dawn." />
 </svelte:head>
@@ -49,7 +49,7 @@
 
     <section>
       <h2>Service providers and hosting</h2>
-      <p>The website is hosted by Vercel. Optional authentication uses GitHub and the Supabase project configured for that build. These providers process data under their own policies. Castaway Isle does not currently include an advertising SDK. The game does not request precise location, microphone, or camera permission for normal play.</p>
+      <p>The website is hosted by Vercel. Hosted web builds load the Home Beacon client from home-beacon.vercel.app, configured with a project ID and a public Supabase publishable key, for website telemetry. This third-party script runs in the page and can connect to the specified Supabase project; consult Home Beacon's own configuration and privacy materials for the precise fields and retention it uses. This is separate from Castaway account sign-in, game saves, scores, and opt-in milestone analytics. Offline desktop and Capacitor builds omit the Beacon client. Vercel, Home Beacon, GitHub, and Supabase process data under their own policies. Castaway Isle does not include an advertising SDK, and normal play does not request precise location, microphone, or camera permission.</p>
     </section>
 
     <section>
