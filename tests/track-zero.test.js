@@ -102,7 +102,20 @@ test('hosted web builds allow Home Beacon telemetry while desktop and game-cloud
     'data-publishable-key="sb_publishable_nHxMdQ3LWqSOVOjxZHDWhQ_T8f0uZO-"'
   ]) assert.ok(layout.includes(value), `Home Beacon config is missing ${value}`);
   assert.ok(layout.includes('!__IS_DESKTOP_BUILD__ && !__IS_CAPACITOR_BUILD__'), 'only browser-hosted web builds load the Beacon');
-  assert.ok(text('src/routes/privacy/+page.svelte').includes('Home Beacon client'), 'disclose third-party website telemetry in the privacy page');
+  const privacy = text('src/routes/privacy/+page.svelte');
+  for (const disclosure of [
+    'Home Beacon client v2.2.0',
+    '60 seconds while visible',
+    'project-level heartbeat',
+    'sessionStorage',
+    'not marked discoverable',
+    'Visitor feedback is currently enabled',
+    'name or project label',
+    'category (idea, issue, or other)',
+    '1,200 characters',
+    'private inbox managed by its project owner',
+    'not written to Castaway\'s game-cloud tables'
+  ]) assert.ok(privacy.includes(disclosure), `Home Beacon privacy disclosure is missing ${disclosure}`);
   const desktopMain = text('desktop/main.mjs');
   const desktopCspArray = desktopMain.match(/const CSP = \[([\s\S]*?)\]\.join\('; '\);/)?.[1] || '';
   const desktopCsp = [...desktopCspArray.matchAll(/"([^"]+)"/g)].map((match) => match[1]).join('; ');
